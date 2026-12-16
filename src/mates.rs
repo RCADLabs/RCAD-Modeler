@@ -29,11 +29,18 @@ impl Mate {
             "distance_x",
             "distance_y",
             "distance_z",
+            "limit_x",
+            "limit_y",
+            "limit_z",
+            "slot_x",
+            "slot_y",
+            "slot_z",
         ]
         .into_iter()
         .find(|&m| m == mode)
         .ok_or("Unknown mate mode.")?;
         if !gap.is_finite()
+            || ((mode.starts_with("limit_") || mode.starts_with("slot_")) && gap < 0.)
             || (matches!(mode, "point" | "center") && gap != 0.)
             || !points.iter().flatten().all(|x| x.is_finite())
         {
@@ -55,7 +62,8 @@ impl Mate {
         let points = match *mode {
             "seat" | "center" if rest.is_empty() => [[0.; 3]; 2],
             "point" | "distance_x" | "distance_y" | "distance_z" | "face" | "concentric"
-            | "angle" | "tangent"
+            | "angle" | "tangent" | "limit_x" | "limit_y" | "limit_z" | "slot_x" | "slot_y"
+            | "slot_z"
                 if rest.len() == 1 =>
             {
                 serde_json::from_str(rest[0]).map_err(|_| bad())?
@@ -76,12 +84,23 @@ impl Mate {
     pub fn datum(&self) -> bool {
         !matches!(self.mode, "seat" | "center")
     }
+    fn travel_axis(self) -> Option<usize> {
+        let axis = self
+            .mode
+            .strip_prefix("limit_")
+            .or_else(|| self.mode.strip_prefix("slot_"))?;
+        ["x", "y", "z"].iter().position(|&a| a == axis)
+    }
     fn drives(self, k: usize) -> bool {
         match self.mode {
             "seat" => k == 2,
             "center" => k < 2,
             "point" | "face" | "concentric" | "angle" | "tangent" => true,
-            _ => self.mode == ["distance_x", "distance_y", "distance_z"][k],
+            "slot_x" | "slot_y" | "slot_z" => true,
+            _ => {
+                self.travel_axis() == Some(k)
+                    || self.mode == ["distance_x", "distance_y", "distance_z"][k]
+            }
         }
     }
 }
@@ -242,9 +261,16 @@ impl Assembly {
                 processed += 1;
                 for m in &children[i] {
                     let delta = if m.datum() {
-                        self.comps[i].local_offset(m.points[1])[k]
-                            - self.comps[m.child].local_offset(m.points[0])[k]
-                            + m.gap
+                        let offset = self.comps[i].local_offset(m.points[1])[k]
+                            - self.comps[m.child].local_offset(m.points[0])[k];
+                        match m.travel_axis() {
+                            Some(axis) if axis == k => {
+                                let travel = positions[m.child][k] - (positions[i][k] + offset);
+                                offset + travel.clamp(-m.gap, m.gap)
+                            }
+                            Some(_) => offset,
+                            None => offset + m.gap,
+                        }
                     } else {
                         let (pl, ph) = bounds[i].unwrap();
                         let (cl, ch) = bounds[m.child].unwrap();

@@ -149,6 +149,10 @@ Open `samples/hat.rcadm` for edge flanges. **Sheet Metal Edge Flange** adds a be
 
 Insert the same part twice, open the second component, pick a face on each and choose **Coincident faces**. The child slides so its chosen face centre lands on the parent's, optionally offset by a gap. Face mates turn the child to face the parent if needed and bring the faces together; `doc_inspect` lists each component's planar faces for agents.
 
+### Make a slider (source build)
+
+Open [slider.rcada](samples/slider.rcada) and move the upper flange along X. Try 25 mm: it stops at 10 mm. To set this up yourself, insert two parts and select the fixed part as the parent. Set the two local datum points and enter **10 mm** for **Gap**. Choose **Slot → X**. The second part can move 10 mm either way along world X, while its Y and Z datums stay aligned. Choose **Limit → X** instead to leave Y and Z free. To change from one to the other, release the old mate first.
+
 ### Try a configurable part
 
 Open `samples/variants.rcadm` and switch between **Compact**, **Standard** and **Wide** above the feature tree. The bore follows the center of the plate and cuts through its full thickness. Open **Equations & configurations** to edit the numbers or expressions.

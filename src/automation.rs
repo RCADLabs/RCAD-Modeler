@@ -816,8 +816,8 @@ pub fn tools(bridge: bool) -> Vec<Value> {
         tool(
             "assembly_mate",
             "Constrain a component",
-            "Seat and center use bounds. Point matches local XYZ datums; distance_x/y/z offsets one world coordinate by gap. face makes two opposite planar faces meet (child_face/parent_face, optional gap). concentric aligns two cylindrical axes. angle tilts two faces to a signed angle (in gap). tangent brings two faces touching with opposite normals. Clear releases all child mates.",
-            json!({"component":{"type":"string"},"parent":{"type":"string"},"mode":{"type":"string","enum":["seat","center","clear","point","distance_x","distance_y","distance_z","face","concentric","angle","tangent"]},"child_face":{"type":"integer","minimum":0},"parent_face":{"type":"integer","minimum":0},"child_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"gap":{"type":"number"},"angle":{"type":"number","description":"angle mate: the signed angle in degrees between the two face normals"}}),
+            "Seat and center use bounds. Point matches local XYZ datums; distance_x/y/z offsets one world coordinate by gap. limit_x/y/z allows travel within ±gap of the parent datum on one world axis. slot_x/y/z also aligns the other two coordinates. Both require two local points and nonnegative gap. face makes two opposite planar faces meet (child_face/parent_face, optional gap). concentric aligns two cylindrical axes. angle tilts two faces to a signed angle (in angle). tangent brings two faces touching with opposite normals. Clear releases all child mates.",
+            json!({"component":{"type":"string"},"parent":{"type":"string"},"mode":{"type":"string","enum":["seat","center","clear","point","distance_x","distance_y","distance_z","limit_x","limit_y","limit_z","slot_x","slot_y","slot_z","face","concentric","angle","tangent"]},"child_face":{"type":"integer","minimum":0},"parent_face":{"type":"integer","minimum":0},"child_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"gap":{"type":"number"},"angle":{"type":"number","description":"angle mate: the signed angle in degrees between the two face normals"}}),
             &["component", "mode"],
             SET,
         ),
@@ -2191,7 +2191,10 @@ pub fn call(m: &mut Model, roots: &Roots, name: &str, a: &Value) -> Result<Vec<V
             };
             let gap = number(a, "gap")?.unwrap_or(0.);
             let points = [triple(a, "child_point")?, triple(a, "parent_point")?];
-            let datum = mode == "point" || mode.starts_with("distance_");
+            let datum = mode == "point"
+                || mode.starts_with("distance_")
+                || mode.starts_with("limit_")
+                || mode.starts_with("slot_");
             ensure!(
                 points.iter().all(|p| p.is_some() == datum),
                 "provide both local points for datum mates only"

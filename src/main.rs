@@ -2450,6 +2450,15 @@ impl App {
                             if ui.button("Concentric (cylinder axes)").clicked(){align=Some((i,8));}
                             if ui.button("Angle").clicked(){align=Some((i,9));}
                             if ui.button("Tangent").clicked(){align=Some((i,10));}
+                            ui.weak("Travel from the parent datum: ±Gap. Slot also aligns the other two axes.");
+                            for (label, start) in [("Limit", 11), ("Slot", 14)] {
+                                ui.horizontal(|ui| {
+                                    ui.label(label);
+                                    for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+                                        if ui.button(*name).clicked() { align = Some((i, start + axis)); }
+                                    }
+                                });
+                            }
                         });
                         for m in asm.mates.iter().filter(|m|m.child==i){
                             ui.label(format!("{} → {}<{}> · {} mm",m.mode(),names[m.parent],m.parent+1,m.gap));
@@ -2479,6 +2488,12 @@ impl App {
                 "concentric",
                 "angle",
                 "tangent",
+                "limit_x",
+                "limit_y",
+                "limit_z",
+                "slot_x",
+                "slot_y",
+                "slot_z",
             ][how];
             let gap = if how == 0 || how >= 4 {
                 asm.mate_gap
@@ -5083,6 +5098,33 @@ mod tests {
         assert_eq!(asm.interference(), "No interference found.");
         asm.comps[1].pos = [30., 0., 0.];
         assert_eq!(asm.interference(), "No interference found.");
+    }
+
+    #[test]
+    fn slot_and_limit_preserve_free_motion_and_stop_at_rotated_datums() {
+        let mut asm = Assembly {
+            comps: vec![cube(8.), cube(4.), cube(2.)],
+            ..Default::default()
+        };
+        asm.comps[0].pos = [10., 20., 30.];
+        asm.comps[0].angle = 90.;
+        let points = [[1., 0., 0.], [0., 2., 0.]];
+        asm.mate_points(1, 0, "slot_x", 3., points).unwrap();
+        assert_eq!(asm.comps[1].pos, [4., 20., 30.]);
+        asm.set_mate(2, 1, "limit_y", 5.).unwrap();
+        assert_eq!(asm.comps[2].pos, [0., 15., 0.]);
+        asm.comps[1].pos = [8., 2., 9.];
+        asm.solve_mates().unwrap();
+        assert_eq!(asm.comps[1].pos, [8., 20., 30.]);
+        asm.comps[1].pos[0] = 90.;
+        asm.solve_mates().unwrap();
+        assert_eq!(asm.comps[1].pos[0], 10.);
+        assert!(asm.set_mate(1, 0, "limit_z", 1.).is_err());
+        assert!(asm.set_mate(1, 0, "slot_x", -1.).is_err());
+        for row in asm.to_text().lines().filter(|r| r.starts_with("M\t")) {
+            let mate = mates::Mate::parse(&row.split('\t').collect::<Vec<_>>()).unwrap();
+            assert!(asm.mates.contains(&mate));
+        }
     }
 
     #[test]

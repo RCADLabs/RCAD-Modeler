@@ -1,0 +1,4 @@
+RCADASSEMBLY 5
+C	flange.rcadm	0	0	0	2	0	1
+C	flange.rcadm	0	0	20	2	0	1
+M	1	0	slot_x	10	[[0,0,0],[0,0,20]]
