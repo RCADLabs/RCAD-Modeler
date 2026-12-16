@@ -1,0 +1,6 @@
+RCADMODEL 4
+{"active":"","source":"","material":"Titanium","density":4.43}
+RCADMODEL 3
+F	name=Pad	kind=extrude	plane=1	offset=0	amount=5	flags=00010	shapes=A 2,0,0 18,0,0.41421356237309503 20,2,0 20,8,0.41421356237309503 18,10,0 2,10,0.41421356237309503 0,8,0 0,2,0.41421356237309503	p=0,0,0,0,0,0	count=3	source=	edges=	relations=fix 0 2 0; dx 0 1 16	locations=	target=Main	new_body=false	operation=union	other=
+F	name=Bore	kind=extrude	plane=1	offset=5	amount=5	flags=11010	shapes=A 7,5,1 13,5,1	p=0,0,0,0,0,0	count=3	source=	edges=	relations=	locations=	target=Main	new_body=false	operation=union	other=
+F	name=Knob	kind=extrude	plane=1	offset=5	amount=3	flags=00010	shapes=Q 30,0 36,5 30,10 26,5	p=0,0,0,0,0,0	count=3	source=	edges=	relations=	locations=	target=Knob	new_body=true	operation=union	other=

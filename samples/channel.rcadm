@@ -1,0 +1,5 @@
+RCADMODEL 4
+{"active":"High","source":"Channel.thickness = t\nChannel.point1_v = h\nChannel.point2_v = h\nBore.offset = h + t\n[Low]\nt = 1.5\nh = 25\n[High]\nt = 2\nh = 40"}
+RCADMODEL 2
+F	name=Channel	kind=sheet	plane=0	offset=0	amount=60	flags=00110	shapes=	p=2,2,0.42,0,0,0	count=3	source=	edges=	relations=	locations=0,0,0;0,40,0;50,40,0;50,0,0	target=Main	new_body=false	operation=union	other=
+F	name=Bore	kind=hole	plane=1	offset=42	amount=5	flags=10010	shapes=	p=25,0,8,0,11,4	count=3	source=	edges=	relations=	locations=	target=Main	new_body=false	operation=union	other=

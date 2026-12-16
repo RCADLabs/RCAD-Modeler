@@ -1,0 +1,4 @@
+RCADMODEL 4
+{"active":"Large","source":"Web.rule2 = w\nWeb.rule4 = 4*w/3\n[Small]\nw=30\n[Large]\nw=45"}
+RCADMODEL 3
+F	name=Web	kind=extrude	plane=1	offset=0	amount=10	flags=00010	shapes=P 0,0 44.99999999868359,0 44.999995276950386,60.00000003720625;C 22 8 3	p=0,0,0,0,0,0	count=3	source=	edges=	relations=fix 0 0 0; h 0 1; distance 0 1 45; angle 0 1 1 2 90; distance 1 2 60; fix 1:0 22 8	locations=	target=Main	new_body=false	operation=union	other=

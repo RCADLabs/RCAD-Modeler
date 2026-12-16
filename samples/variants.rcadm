@@ -1,0 +1,5 @@
+RCADMODEL 4
+{"active":"Standard","source":"Plate.width = w\nPlate.height = w / 2\nPlate.amount = t\nBore.offset = Plate.amount\nBore.amount = t\nBore.diameter = max(4, t)\nBore.hole_u = Plate.width / 2\nBore.hole_v = Plate.height / 2\n[Compact]\nw = 48\nt = 6\n[Standard]\nw = 72\nt = 8\n[Wide]\nw = 100\nt = 12"}
+RCADMODEL 2
+F	name=Plate	kind=extrude	plane=1	offset=0	amount=8	flags=00010	shapes=R 0 0 72 36	p=0,0,0,0,0,0	count=3	source=	edges=	relations=	locations=	target=Main	new_body=false	operation=union	other=
+F	name=Bore	kind=hole	plane=1	offset=8	amount=8	flags=10010	shapes=	p=36,18,8,0,11,4	count=3	source=	edges=	relations=	locations=	target=Main	new_body=false	operation=union	other=

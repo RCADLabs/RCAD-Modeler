@@ -1,0 +1,16 @@
+# Build output
+/target/
+/dist/
+out/
+
+# Built binaries
+/RCAD Modeler.exe
+*.exe
+
+# Rust
+*.rs.bk
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store

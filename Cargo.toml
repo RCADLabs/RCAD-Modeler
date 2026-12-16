@@ -1,0 +1,40 @@
+[package]
+name = "rcadmodel"
+version = "0.1.0"
+edition = "2024"
+default-run = "rcadmodel"
+description = "RCAD parametric part modeler"
+
+[dependencies]
+acadrust = { version = "0.6.9", features = ["render", "import"] }
+anyhow = "1"
+cadmpeg-codec-sldprt = "0.7.7"
+cadmpeg-codec-step = { version = "0.7.7", default-features = false }
+cadmpeg-ir = "0.7.7"
+cadmpeg-tessellate = { version = "0.7.7", default-features = false }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+getrandom = "0.2"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+pollster = "0.4"
+rfd = "0.18"
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+truck-meshalgo = "0.4"
+truck-modeling = "0.6"
+truck-shapeops = "0.4"
+truck-stepio = "0.3"
+wgpu = "30"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[build-dependencies]
+embed-resource = "3.0.12"

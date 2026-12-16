@@ -1,0 +1,2 @@
+RCADMODEL 5
+F	name=Bend	kind=sweep	plane=1	offset=0	amount=10	flags=00010	shapes=R -1 -1 2 2	p=1,5,0,6,30,0	count=3	source=	edges=	relations=	locations=0,0,20;20,0,40;40,10,40	target=Main	new_body=false	operation=union	other=

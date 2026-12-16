@@ -1,0 +1,5 @@
+RCADMODEL 1
+F	Base	extrude	1	0	20	00000	R 0 0 60 40
+F	Hole	extrude	1	20	20	11000	C 45 20 8
+F	Boss	extrude	1	20	15	00000	C 15 20 9
+F	Notch	extrude	0	0	100	10100	R 50 12 20 18
