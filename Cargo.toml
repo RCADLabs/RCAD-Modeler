@@ -12,7 +12,7 @@ cadmpeg-codec-sldprt = "0.7.7"
 cadmpeg-codec-step = { version = "0.7.7", default-features = false }
 cadmpeg-ir = "0.7.7"
 cadmpeg-tessellate = { version = "0.7.7", default-features = false }
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 getrandom = "0.2"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
