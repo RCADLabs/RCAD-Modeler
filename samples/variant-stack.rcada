@@ -1,0 +1,8 @@
+RCADASSEMBLY 4
+C	variants.rcadm	0	0	0	2	0	1	config=Wide
+C	variants.rcadm	14	7	12.000000000000005	2	0	1	config=Standard
+C	variants.rcadm	26	13	20.000000000000007	2	0	1	config=Compact
+M	1	0	center	0
+M	1	0	seat	0
+M	2	1	center	0
+M	2	1	seat	0

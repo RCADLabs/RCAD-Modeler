@@ -1,0 +1,4 @@
+RCADASSEMBLY 5
+C	transition.rcadm	10	20	30	2	90	1
+C	bend.rcadm	9	24	70	2	0	1
+M	1	0	point	0	[[0.0,0.0,0.0],[4.0,1.0,40.0]]

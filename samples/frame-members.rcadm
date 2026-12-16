@@ -1,0 +1,6 @@
+RCADMODEL 4
+{"active":"Long","source":"Frame.node1_x = w\nFrame.node2_x = w\nDrain.hole_u = w / 2\n[Short]\nw = 200\n[Long]\nw = 300"}
+RCADMODEL 3
+F	name=Frame	kind=member	plane=0	offset=0	amount=0	flags=00010	shapes=	p=0,40,40,3,1,0	count=3	source=	edges=	relations=	locations=0,0,0;300,0,0;300,120,0;0,120,0	target=Frame	new_body=false	operation=union	other=
+F	name=Drain	kind=hole	plane=1	offset=20	amount=10	flags=10010	shapes=	p=150,0,8,0,11,4	count=3	source=	edges=	relations=	locations=	target=Frame-1	new_body=false	operation=union	other=
+F	name=Leg	kind=member	plane=1	offset=0	amount=0	flags=00010	shapes=	p=3,12,12,3,0,0	count=3	source=	edges=	relations=	locations=0,0,-20;0,0,-150	target=Leg	new_body=false	operation=union	other=

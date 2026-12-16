@@ -1,0 +1,7 @@
+RCADMODEL 4
+{"active":"Tall","source":"Lip.height = lip\nTab.height = lip - 3\n[Short]\nlip = 15\n[Tall]\nlip = 24"}
+RCADMODEL 2
+F	name=Base	kind=sheet	plane=0	offset=0	amount=20	flags=00110	shapes=	p=2,2,0.44,0,0,0	count=3	source=	edges=	relations=	locations=0,0,0;40,0,0;40,20,0	target=Main	new_body=false	operation=union	other=
+F	name=Bore	kind=hole	plane=1	offset=2	amount=2	flags=10010	shapes=	p=20,0,6,0,11,4	count=3	source=	edges=	relations=	locations=	target=Main	new_body=false	operation=union	other=
+F	name=Lip	kind=edge_flange	plane=1	offset=0	amount=24	flags=00010	shapes=	p=0,90,0,0,0,0	count=3	source=Base	edges=	relations=	locations=	target=Main	new_body=false	operation=union	other=
+F	name=Tab	kind=edge_flange	plane=1	offset=0	amount=21	flags=00010	shapes=	p=0,90,1,0,0,0	count=3	source=Base	edges=	relations=	locations=	target=Main	new_body=false	operation=union	other=
