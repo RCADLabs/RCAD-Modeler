@@ -181,12 +181,6 @@ Known limits are listed in the **Early alpha** note below.
 & ".\RCAD Modeler.exe" --mcp --bridge 127.0.0.1:7878
 ```
 
-With Claude Code:
-
-```powershell
-claude mcp add rcad-modeler -- "$env:LOCALAPPDATA\Programs\RCAD Modeler\RCAD Modeler.exe" --mcp --headless --automation-read-root C:\work\parts --automation-write-root C:\work\out
-```
-
 An agent starts a part with `feature_add`, reads it back with `doc_inspect` and `render_preview`, changes it with `feature_update`, `feature_move` and `history_step`, builds assemblies with `assembly_insert`, `assembly_place` and `assembly_mate`, and writes `.rcadm`, STL, STEP, DXF, PNG or a bill of materials with `doc_save` and `doc_export`. A change that the kernel can't build is refused and leaves the part as it was. It can only read below the read roots and only write below the write root. The control channel listens on loopback only and wants a 256-bit token first. Start it with `--mcp` to see the tool list, or ask it `tools/list`.
 
 ## Get started
