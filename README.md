@@ -200,12 +200,15 @@ You need stable Rust (edition 2024) and the Windows SDK from Visual Studio Build
 
 ## Downloads
 
-| Build | File |
-|-------|------|
-| Installer (per user, no admin rights) | `dist\RCAD-Modeler-Setup-0.1.0.exe` |
-| Portable | `RCAD Modeler.exe` |
+Get the latest build from the [Releases page](https://github.com/RCADLabs/RCAD-Modeler/releases/latest).
 
-The installer is not code-signed yet, so SmartScreen may ask you to choose *More info → Run anyway*. It also offers to open `.rcadm` and `.rcada` files with the modeler. To rebuild it, install [Inno Setup](https://jrsoftware.org/isinfo.php), copy `target\release\rcadmodel.exe` over `RCAD Modeler.exe`, and run `ISCC installer\rcad-modeler.iss`.
+| Platform | File |
+|----------|------|
+| Windows 10 and 11 | `RCAD-Modeler-<version>-windows-x64-setup.exe` installer (per user, no admin rights), or the `-portable.exe` |
+| Linux x86-64 | `RCAD-Modeler-<version>-linux-x86_64.tar.gz` (experimental) |
+| macOS, Apple silicon | `RCAD-Modeler-<version>-macos-arm64.tar.gz` (experimental) |
+
+The Windows installer is not code-signed yet, so SmartScreen may ask you to choose *More info → Run anyway*. It also offers to open `.rcadm` and `.rcada` files with the modeler. The Linux and macOS builds are plain archives built in CI. Some Windows-only features, such as file-type registration and printing, do not work there yet.
 
 ## Under the hood
 
