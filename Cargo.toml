@@ -24,7 +24,7 @@ truck-meshalgo = "0.4"
 truck-modeling = "0.6"
 truck-shapeops = "0.4"
 truck-stepio = "0.3"
-wgpu = "30"
+wgpu = "31"
 
 [profile.dev]
 opt-level = 1
