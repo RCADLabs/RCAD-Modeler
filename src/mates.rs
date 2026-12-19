@@ -7,7 +7,7 @@ pub(crate) struct Mate {
     pub child: usize,
     pub parent: usize,
     pub gap: f64,
-    pub points: [[f64; 3]; 2],
+    pub points: [[f64; 3]; 3],
     mode: &'static str,
 }
 impl Mate {
@@ -16,7 +16,7 @@ impl Mate {
         parent: usize,
         mode: &str,
         gap: f64,
-        points: [[f64; 3]; 2],
+        points: [[f64; 3]; 3],
     ) -> Result<Self, String> {
         let mode = [
             "seat",
@@ -39,6 +39,8 @@ impl Mate {
             "symmetric_y",
             "symmetric_z",
             "gear",
+            "width",
+            "path",
         ]
         .into_iter()
         .find(|&m| m == mode)
@@ -65,13 +67,17 @@ impl Mate {
         };
         let bad = || "Invalid assembly mate.".to_string();
         let points = match *mode {
-            "seat" | "center" | "gear" if rest.is_empty() => [[0.; 3]; 2],
+            "seat" | "center" | "gear" if rest.is_empty() => [[0.; 3]; 3],
+            "width" | "path" if rest.len() == 1 => {
+                serde_json::from_str::<[[f64; 3]; 3]>(rest[0]).map_err(|_| bad())?
+            }
             "point" | "distance_x" | "distance_y" | "distance_z" | "face" | "concentric"
             | "angle" | "tangent" | "limit_x" | "limit_y" | "limit_z" | "slot_x" | "slot_y"
             | "slot_z" | "symmetric_x" | "symmetric_y" | "symmetric_z"
                 if rest.len() == 1 =>
             {
-                serde_json::from_str(rest[0]).map_err(|_| bad())?
+                let two: [[f64; 3]; 2] = serde_json::from_str(rest[0]).map_err(|_| bad())?;
+                [two[0], two[1], [0.; 3]]
             }
             _ => return Err(bad()),
         };
@@ -89,6 +95,9 @@ impl Mate {
     pub fn datum(&self) -> bool {
         !matches!(self.mode, "seat" | "center" | "gear")
     }
+    pub(crate) fn has_second_parent(self) -> bool {
+        matches!(self.mode, "width" | "path")
+    }
     fn symmetric_axis(self) -> Option<usize> {
         let axis = self.mode.strip_prefix("symmetric_")?;
         ["x", "y", "z"].iter().position(|&a| a == axis)
@@ -105,7 +114,7 @@ impl Mate {
             "gear" => false,
             "seat" => k == 2,
             "center" => k < 2,
-            "point" | "face" | "concentric" | "angle" | "tangent" => true,
+            "point" | "face" | "concentric" | "angle" | "tangent" | "width" => true,
             "slot_x" | "slot_y" | "slot_z" | "symmetric_x" | "symmetric_y" | "symmetric_z" => true,
             _ => {
                 self.travel_axis() == Some(k)
@@ -133,6 +142,16 @@ impl Assembly {
         gap: f64,
         points: [[f64; 3]; 2],
     ) -> Result<(), String> {
+        self.mate_points3(child, parent, mode, gap, [points[0], points[1], [0.; 3]])
+    }
+    fn mate_points3(
+        &mut self,
+        child: usize,
+        parent: usize,
+        mode: &str,
+        gap: f64,
+        points: [[f64; 3]; 3],
+    ) -> Result<(), String> {
         let old = self.mates.clone();
         if mode == "clear" {
             self.mates.retain(|m| m.child != child);
@@ -146,6 +165,28 @@ impl Assembly {
             return Err(e);
         }
         Ok(())
+    }
+    /// Center the child datum at the midpoint of two parent datum points.
+    pub fn width_mate(
+        &mut self,
+        child: usize,
+        parent: usize,
+        child_point: [f64; 3],
+        first: [f64; 3],
+        second: [f64; 3],
+    ) -> Result<(), String> {
+        self.mate_points3(child, parent, "width", 0., [child_point, first, second])
+    }
+    /// Keep the child datum on the straight segment between two parent datum points.
+    pub fn path_mate(
+        &mut self,
+        child: usize,
+        parent: usize,
+        child_point: [f64; 3],
+        first: [f64; 3],
+        second: [f64; 3],
+    ) -> Result<(), String> {
+        self.mate_points3(child, parent, "path", 0., [child_point, first, second])
     }
     pub fn face_mate(
         &mut self,
@@ -287,24 +328,31 @@ impl Assembly {
                 processed += 1;
                 for m in &children[i] {
                     let delta = if m.datum() {
-                        let offset = self.comps[i].local_offset(m.points[1])[k]
-                            - self.comps[m.child].local_offset(m.points[0])[k];
-                        if m.symmetric_axis() == Some(k) {
-                            let child_offset = self.comps[m.child].local_offset(m.points[0])[k];
-                            let parent_offset = self.comps[i].local_offset(m.points[1])[k];
-                            positions[m.child][k] =
-                                2. * m.gap - positions[i][k] - parent_offset - child_offset;
-                            ready.push(m.child);
-                            continue;
-                        }
-                        match m.travel_axis() {
-                            Some(axis) if axis == k => {
-                                let travel = positions[m.child][k] - (positions[i][k] + offset);
-                                offset + travel.clamp(-m.gap, m.gap)
+                        if m.mode == "width" {
+                            let mid = (self.comps[i].local_offset(m.points[1])[k]
+                                + self.comps[i].local_offset(m.points[2])[k])
+                                * 0.5;
+                            mid - self.comps[m.child].local_offset(m.points[0])[k]
+                        } else {
+                            let offset = self.comps[i].local_offset(m.points[1])[k]
+                                - self.comps[m.child].local_offset(m.points[0])[k];
+                            if m.symmetric_axis() == Some(k) {
+                                let child_offset = self.comps[m.child].local_offset(m.points[0])[k];
+                                let parent_offset = self.comps[i].local_offset(m.points[1])[k];
+                                positions[m.child][k] =
+                                    2. * m.gap - positions[i][k] - parent_offset - child_offset;
+                                ready.push(m.child);
+                                continue;
                             }
-                            Some(_) => offset,
-                            None if m.symmetric_axis().is_some() => offset,
-                            None => offset + m.gap,
+                            match m.travel_axis() {
+                                Some(axis) if axis == k => {
+                                    let travel = positions[m.child][k] - (positions[i][k] + offset);
+                                    offset + travel.clamp(-m.gap, m.gap)
+                                }
+                                Some(_) => offset,
+                                None if m.symmetric_axis().is_some() => offset,
+                                None => offset + m.gap,
+                            }
                         }
                     } else {
                         let (pl, ph) = bounds[i].unwrap();
@@ -328,6 +376,36 @@ impl Assembly {
         }
         for (c, p) in self.comps.iter_mut().zip(positions) {
             c.pos = p;
+        }
+        // A path mate keeps the child datum on the straight segment between two parent points.
+        let paths: Vec<_> = self
+            .mates
+            .iter()
+            .filter(|m| m.mode == "path")
+            .copied()
+            .collect();
+        for _ in 0..n {
+            for m in &paths {
+                if m.parent >= n || m.child >= n || m.parent == m.child {
+                    return Err("Invalid path mate.".into());
+                }
+                let p1 = self.comps[m.parent].local_offset(m.points[1]);
+                let p2 = self.comps[m.parent].local_offset(m.points[2]);
+                let dir = std::array::from_fn::<_, 3, _>(|k| p2[k] - p1[k]);
+                let len2: f64 = dir.iter().map(|d| d * d).sum();
+                if len2 <= 1e-12 {
+                    return Err("A path needs two distinct points.".into());
+                }
+                let p1w = std::array::from_fn::<_, 3, _>(|k| self.comps[m.parent].pos[k] + p1[k]);
+                let cdw = std::array::from_fn::<_, 3, _>(|k| {
+                    self.comps[m.child].pos[k] + self.comps[m.child].local_offset(m.points[0])[k]
+                });
+                let t =
+                    ((0..3).map(|k| (cdw[k] - p1w[k]) * dir[k]).sum::<f64>() / len2).clamp(0., 1.);
+                for k in 0..3 {
+                    self.comps[m.child].pos[k] += p1w[k] + dir[k] * t - cdw[k];
+                }
+            }
         }
         Ok(())
     }

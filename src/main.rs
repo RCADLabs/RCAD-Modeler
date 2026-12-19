@@ -708,7 +708,7 @@ impl Comp {
 #[derive(Default, Clone)]
 struct Assembly {
     mates: Vec<mates::Mate>,
-    anchors: [[f64; 3]; 2],
+    anchors: [[f64; 3]; 3],
     face_pair: [usize; 2],
     mate_gap: f64,
     comps: Vec<Comp>,
@@ -779,7 +779,11 @@ impl Assembly {
             if m.datum() {
                 out.pop();
                 out.push('\t');
-                out.push_str(&serde_json::json!(m.points).to_string());
+                if m.has_second_parent() {
+                    out.push_str(&serde_json::json!(m.points).to_string());
+                } else {
+                    out.push_str(&serde_json::json!(m.points[..2]).to_string());
+                }
                 out.push('\n');
             }
         }
@@ -2430,7 +2434,7 @@ impl App {
                         ui.horizontal(|ui|{ui.label("Gap");ui.add(mm(&mut asm.mate_gap));});
                         ui.collapsing("Local datum points",|ui|{
                             ui.weak("Local XYZ in mm. Point matches all three coordinates. Distance matches one world axis plus the gap.");
-                            for (label,p) in ["Child","Parent"].into_iter().zip(&mut asm.anchors){
+                            for (label,p) in ["Child","Parent 1","Parent 2"].into_iter().zip(&mut asm.anchors){
                                 ui.label(label);
                                 ui.horizontal(|ui|{for x in p{ui.add(mm(x));}});
                             }
@@ -2451,7 +2455,9 @@ impl App {
                             if ui.button("Angle").clicked(){align=Some((i,9));}
                             if ui.button("Tangent").clicked(){align=Some((i,10));}
                             if ui.button("Gear (ratio = Gap)").clicked(){align=Some((i,20));}
-                            ui.weak("Travel from the parent datum: ±Gap. Slot also aligns the other two axes. Symmetric mirrors across the plane at Gap.");
+                            if ui.button("Width (midpoint of two parent points)").clicked(){align=Some((i,21));}
+                            if ui.button("Path (follow a segment)").clicked(){align=Some((i,22));}
+                            ui.weak("Width centers on the midpoint of the two parent points. Path keeps the child point on the segment between them.");
                             for (label, start) in [("Limit", 11), ("Slot", 14), ("Symmetric", 17)] {
                                 ui.horizontal(|ui| {
                                     ui.label(label);
@@ -2499,6 +2505,8 @@ impl App {
                 "symmetric_y",
                 "symmetric_z",
                 "gear",
+                "width",
+                "path",
             ][how];
             let gap = if how == 0 || how >= 4 {
                 asm.mate_gap
@@ -2511,12 +2519,16 @@ impl App {
                 asm.angle_mate(i, target, asm.face_pair[0], asm.face_pair[1], asm.mate_gap)
             } else if how == 10 {
                 asm.tangent_mate(i, target, asm.face_pair[0], asm.face_pair[1])
+            } else if how == 21 {
+                asm.width_mate(i, target, asm.anchors[0], asm.anchors[1], asm.anchors[2])
+            } else if how == 22 {
+                asm.path_mate(i, target, asm.anchors[0], asm.anchors[1], asm.anchors[2])
             } else if how == 7 {
                 asm.face_mate(i, target, asm.face_pair[0], asm.face_pair[1], asm.mate_gap)
             } else if how < 3 || how == 20 {
                 asm.set_mate(i, target, mode, gap)
             } else {
-                asm.mate_points(i, target, mode, gap, asm.anchors)
+                asm.mate_points(i, target, mode, gap, [asm.anchors[0], asm.anchors[1]])
             };
             match result {
                 Ok(()) => changed = true,
@@ -5151,6 +5163,34 @@ mod tests {
         assert!(((c[2] + child[2]) - (p[2] + parent[2])).abs() < 1e-9);
         asm.mate_points(1, 0, "symmetric_y", -2., points)
             .unwrap_err();
+    }
+
+    #[test]
+    fn width_and_path_mates_center_and_follow() {
+        let mut asm = Assembly {
+            comps: vec![cube(8.), cube(4.)],
+            ..Default::default()
+        };
+        asm.comps[0].pos = [10., 20., 30.];
+        asm.width_mate(1, 0, [0., 0., 0.], [0., 0., 0.], [10., 0., 0.])
+            .unwrap();
+        assert_eq!(asm.comps[1].pos, [15., 20., 30.]);
+        asm.mate_points(1, 0, "clear", 0., [[0.; 3]; 2]).unwrap();
+        asm.comps[1].pos = [0., 0., 0.];
+        asm.path_mate(1, 0, [0., 0., 0.], [0., 0., 0.], [10., 0., 0.])
+            .unwrap();
+        assert_eq!(asm.comps[1].pos, [10., 20., 30.]);
+        asm.comps[1].pos = [13., 27., 30.];
+        asm.solve_mates().unwrap();
+        assert_eq!(asm.comps[1].pos, [13., 20., 30.]);
+        assert!(
+            asm.path_mate(1, 0, [0., 0., 0.], [1., 0., 0.], [1., 0., 0.])
+                .is_err()
+        );
+        for row in asm.to_text().lines().filter(|r| r.starts_with("M\t")) {
+            let mate = mates::Mate::parse(&row.split('\t').collect::<Vec<_>>()).unwrap();
+            assert!(asm.mates.contains(&mate));
+        }
     }
 
     #[test]

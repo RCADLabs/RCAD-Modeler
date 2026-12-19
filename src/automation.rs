@@ -816,8 +816,8 @@ pub fn tools(bridge: bool) -> Vec<Value> {
         tool(
             "assembly_mate",
             "Constrain a component",
-            "Seat and center use bounds. Point matches local XYZ datums; distance_x/y/z offsets one world coordinate by gap. limit_x/y/z allows travel within ±gap of the parent datum on one world axis. slot_x/y/z also aligns the other two coordinates. Both require two local points and nonnegative gap. symmetric_x/y/z mirrors the parent datum across the world plane at coordinate gap on that axis (gap may be negative) and aligns the other two coordinates. face makes two opposite planar faces meet (child_face/parent_face, optional gap). concentric aligns two cylindrical axes. angle tilts two faces to a signed angle (in angle). tangent brings two faces touching with opposite normals. gear turns the child opposite to the parent by the ratio in gap (child angle = -gap x parent angle). Clear releases all child mates.",
-            json!({"component":{"type":"string"},"parent":{"type":"string"},"mode":{"type":"string","enum":["seat","center","clear","point","distance_x","distance_y","distance_z","limit_x","limit_y","limit_z","slot_x","slot_y","slot_z","symmetric_x","symmetric_y","symmetric_z","gear","face","concentric","angle","tangent"]},"child_face":{"type":"integer","minimum":0},"parent_face":{"type":"integer","minimum":0},"child_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"gap":{"type":"number"},"angle":{"type":"number","description":"angle mate: the signed angle in degrees between the two face normals"}}),
+            "Seat and center use bounds. Point matches local XYZ datums; distance_x/y/z offsets one world coordinate by gap. limit_x/y/z allows travel within ±gap of the parent datum on one world axis. slot_x/y/z also aligns the other two coordinates. Both require two local points and nonnegative gap. symmetric_x/y/z mirrors the parent datum across the world plane at coordinate gap on that axis (gap may be negative) and aligns the other two coordinates. face makes two opposite planar faces meet (child_face/parent_face, optional gap). concentric aligns two cylindrical axes. angle tilts two faces to a signed angle (in angle). tangent brings two faces touching with opposite normals. gear turns the child opposite to the parent by the ratio in gap (child angle = -gap x parent angle). width centers the child datum on the midpoint of two parent points (child_point, parent_point, parent_point2). path keeps the child datum on the segment between the two parent points. Clear releases all child mates.",
+            json!({"component":{"type":"string"},"parent":{"type":"string"},"mode":{"type":"string","enum":["seat","center","clear","point","distance_x","distance_y","distance_z","limit_x","limit_y","limit_z","slot_x","slot_y","slot_z","symmetric_x","symmetric_y","symmetric_z","gear","width","path","face","concentric","angle","tangent"]},"child_face":{"type":"integer","minimum":0},"parent_face":{"type":"integer","minimum":0},"child_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point2":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"gap":{"type":"number"},"angle":{"type":"number","description":"angle mate: the signed angle in degrees between the two face normals"}}),
             &["component", "mode"],
             SET,
         ),
@@ -2195,12 +2195,20 @@ pub fn call(m: &mut Model, roots: &Roots, name: &str, a: &Value) -> Result<Vec<V
                 || mode.starts_with("distance_")
                 || mode.starts_with("limit_")
                 || mode.starts_with("slot_")
-                || mode.starts_with("symmetric_");
+                || mode.starts_with("symmetric_")
+                || mode == "width"
+                || mode == "path";
             ensure!(
                 points.iter().all(|p| p.is_some() == datum),
                 "provide both local points for datum mates only"
             );
             ensure!(mode != "clear" || gap == 0., "clear accepts no gap");
+            if mode == "width" || mode == "path" {
+                ensure!(
+                    triple(a, "parent_point2")?.is_some(),
+                    "width and path mates need a second parent point"
+                );
+            }
             let asm = m.assembly.as_mut().context("no assembly")?;
             if mode == "face" || mode == "angle" || mode == "tangent" {
                 let cf = whole(a, "child_face")?.unwrap_or(0) as usize;
@@ -2216,6 +2224,17 @@ pub fn call(m: &mut Model, roots: &Roots, name: &str, a: &Value) -> Result<Vec<V
                         .face_mate(child, parent, cf, pf, gap)
                         .map_err(anyhow::Error::msg)?,
                 };
+            } else if mode == "width" || mode == "path" {
+                let cp = triple(a, "child_point")?.unwrap_or_default();
+                let pp1 = triple(a, "parent_point")?.unwrap_or_default();
+                let pp2 = triple(a, "parent_point2")?.unwrap_or_default();
+                if mode == "width" {
+                    asm.width_mate(child, parent, cp, pp1, pp2)
+                        .map_err(anyhow::Error::msg)?;
+                } else {
+                    asm.path_mate(child, parent, cp, pp1, pp2)
+                        .map_err(anyhow::Error::msg)?;
+                }
             } else if mode == "concentric" {
                 asm.concentric_mate(child, parent)
                     .map_err(anyhow::Error::msg)?;
@@ -2845,7 +2864,7 @@ pub fn inspect(m: &Model) -> Value {
         "history": {"undo": m.undo.len(), "redo": m.redo.len()},
         "body": body,
         "components": comps,
-        "mates":m.assembly.as_ref().map(|a|a.mates.iter().map(|mate|json!({"component":format!("#{}",mate.child),"parent":format!("#{}",mate.parent),"mode":mate.mode(),"gap":mate.gap,"child_point":mate.datum().then_some(mate.points[0]),"parent_point":mate.datum().then_some(mate.points[1])})).collect::<Vec<_>>()),
+        "mates":m.assembly.as_ref().map(|a|a.mates.iter().map(|mate|json!({"component":format!("#{}",mate.child),"parent":format!("#{}",mate.parent),"mode":mate.mode(),"gap":mate.gap,"child_point":mate.datum().then_some(mate.points[0]),"parent_point":mate.datum().then_some(mate.points[1]),"parent_point2":(mate.mode()=="width"||mate.mode()=="path").then_some(mate.points[2])})).collect::<Vec<_>>()),
         "missing": m.assembly.as_ref().map(|a| a.missing.clone()),
         "density_g_cm3": m.density,"material":m.material,"drawing":m.drawing.json(),
         "display": {"style": format!("{:?}", m.style), "background": m.background.name()},
