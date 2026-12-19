@@ -2450,6 +2450,7 @@ impl App {
                             if ui.button("Concentric (cylinder axes)").clicked(){align=Some((i,8));}
                             if ui.button("Angle").clicked(){align=Some((i,9));}
                             if ui.button("Tangent").clicked(){align=Some((i,10));}
+                            if ui.button("Gear (ratio = Gap)").clicked(){align=Some((i,20));}
                             ui.weak("Travel from the parent datum: ±Gap. Slot also aligns the other two axes. Symmetric mirrors across the plane at Gap.");
                             for (label, start) in [("Limit", 11), ("Slot", 14), ("Symmetric", 17)] {
                                 ui.horizontal(|ui| {
@@ -2497,6 +2498,7 @@ impl App {
                 "symmetric_x",
                 "symmetric_y",
                 "symmetric_z",
+                "gear",
             ][how];
             let gap = if how == 0 || how >= 4 {
                 asm.mate_gap
@@ -2511,7 +2513,7 @@ impl App {
                 asm.tangent_mate(i, target, asm.face_pair[0], asm.face_pair[1])
             } else if how == 7 {
                 asm.face_mate(i, target, asm.face_pair[0], asm.face_pair[1], asm.mate_gap)
-            } else if how < 3 {
+            } else if how < 3 || how == 20 {
                 asm.set_mate(i, target, mode, gap)
             } else {
                 asm.mate_points(i, target, mode, gap, asm.anchors)
@@ -5149,6 +5151,31 @@ mod tests {
         assert!(((c[2] + child[2]) - (p[2] + parent[2])).abs() < 1e-9);
         asm.mate_points(1, 0, "symmetric_y", -2., points)
             .unwrap_err();
+    }
+
+    #[test]
+    fn gear_mates_turn_children_by_the_ratio_and_chain() {
+        let mut asm = Assembly {
+            comps: vec![cube(8.), cube(4.), cube(2.)],
+            ..Default::default()
+        };
+        asm.comps[0].angle = 30.;
+        asm.set_mate(1, 0, "gear", 2.).unwrap();
+        asm.set_mate(2, 1, "gear", 0.5).unwrap();
+        asm.solve_mates().unwrap();
+        assert!((asm.comps[1].angle + 60.).abs() < 1e-9);
+        assert!((asm.comps[2].angle - 30.).abs() < 1e-9);
+        assert!(asm.set_mate(1, 0, "gear", 0.).is_err());
+        let rows: Vec<_> = asm
+            .to_text()
+            .lines()
+            .filter(|r| r.starts_with("M\t"))
+            .map(String::from)
+            .collect();
+        for row in rows {
+            let mate = mates::Mate::parse(&row.split('\t').collect::<Vec<_>>()).unwrap();
+            assert!(asm.mates.contains(&mate));
+        }
     }
 
     #[test]

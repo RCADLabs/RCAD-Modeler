@@ -38,6 +38,7 @@ impl Mate {
             "symmetric_x",
             "symmetric_y",
             "symmetric_z",
+            "gear",
         ]
         .into_iter()
         .find(|&m| m == mode)
@@ -45,6 +46,7 @@ impl Mate {
         if !gap.is_finite()
             || ((mode.starts_with("limit_") || mode.starts_with("slot_")) && gap < 0.)
             || (matches!(mode, "point" | "center") && gap != 0.)
+            || (mode == "gear" && gap == 0.)
             || !points.iter().flatten().all(|x| x.is_finite())
         {
             return Err("Invalid mate offset or reference.".into());
@@ -63,7 +65,7 @@ impl Mate {
         };
         let bad = || "Invalid assembly mate.".to_string();
         let points = match *mode {
-            "seat" | "center" if rest.is_empty() => [[0.; 3]; 2],
+            "seat" | "center" | "gear" if rest.is_empty() => [[0.; 3]; 2],
             "point" | "distance_x" | "distance_y" | "distance_z" | "face" | "concentric"
             | "angle" | "tangent" | "limit_x" | "limit_y" | "limit_z" | "slot_x" | "slot_y"
             | "slot_z" | "symmetric_x" | "symmetric_y" | "symmetric_z"
@@ -85,7 +87,7 @@ impl Mate {
         self.mode
     }
     pub fn datum(&self) -> bool {
-        !matches!(self.mode, "seat" | "center")
+        !matches!(self.mode, "seat" | "center" | "gear")
     }
     fn symmetric_axis(self) -> Option<usize> {
         let axis = self.mode.strip_prefix("symmetric_")?;
@@ -100,6 +102,7 @@ impl Mate {
     }
     fn drives(self, k: usize) -> bool {
         match self.mode {
+            "gear" => false,
             "seat" => k == 2,
             "center" => k < 2,
             "point" | "face" | "concentric" | "angle" | "tangent" => true,
@@ -234,6 +237,22 @@ impl Assembly {
             return Ok(());
         }
         let n = self.comps.len();
+        // A gear mate turns the child opposite to the parent by the ratio kept in the gap.
+        // Repeating n times settles any chain of gears before the datums are solved.
+        let gears: Vec<_> = self
+            .mates
+            .iter()
+            .filter(|m| m.mode == "gear")
+            .copied()
+            .collect();
+        for _ in 0..n {
+            for m in &gears {
+                if m.parent >= n || m.child >= n || m.parent == m.child {
+                    return Err("Invalid gear mate.".into());
+                }
+                self.comps[m.child].angle = -m.gap * self.comps[m.parent].angle;
+            }
+        }
         let mut positions: Vec<_> = self.comps.iter().map(|c| c.pos).collect();
         let mut bounds = vec![None; n];
         for k in 0..3 {
