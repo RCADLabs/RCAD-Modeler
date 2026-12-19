@@ -2450,8 +2450,8 @@ impl App {
                             if ui.button("Concentric (cylinder axes)").clicked(){align=Some((i,8));}
                             if ui.button("Angle").clicked(){align=Some((i,9));}
                             if ui.button("Tangent").clicked(){align=Some((i,10));}
-                            ui.weak("Travel from the parent datum: ±Gap. Slot also aligns the other two axes.");
-                            for (label, start) in [("Limit", 11), ("Slot", 14)] {
+                            ui.weak("Travel from the parent datum: ±Gap. Slot also aligns the other two axes. Symmetric mirrors across the plane at Gap.");
+                            for (label, start) in [("Limit", 11), ("Slot", 14), ("Symmetric", 17)] {
                                 ui.horizontal(|ui| {
                                     ui.label(label);
                                     for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
@@ -2494,6 +2494,9 @@ impl App {
                 "slot_x",
                 "slot_y",
                 "slot_z",
+                "symmetric_x",
+                "symmetric_y",
+                "symmetric_z",
             ][how];
             let gap = if how == 0 || how >= 4 {
                 asm.mate_gap
@@ -5125,6 +5128,27 @@ mod tests {
             let mate = mates::Mate::parse(&row.split('\t').collect::<Vec<_>>()).unwrap();
             assert!(asm.mates.contains(&mate));
         }
+    }
+
+    #[test]
+    fn symmetric_mate_mirrors_rotated_datums_across_a_plane() {
+        let mut asm = Assembly {
+            comps: vec![cube(8.), cube(4.)],
+            ..Default::default()
+        };
+        asm.comps[0].pos = [10., 20., 30.];
+        asm.comps[0].angle = 90.;
+        let points = [[1., 0., 0.], [0., 2., 0.]];
+        asm.mate_points(1, 0, "symmetric_x", 5., points).unwrap();
+        let parent = asm.comps[0].local_offset(points[1]);
+        let child = asm.comps[1].local_offset(points[0]);
+        let p = asm.comps[0].pos;
+        let c = asm.comps[1].pos;
+        assert!(((c[0] + child[0]) - (10. - (p[0] + parent[0]))).abs() < 1e-9);
+        assert!(((c[1] + child[1]) - (p[1] + parent[1])).abs() < 1e-9);
+        assert!(((c[2] + child[2]) - (p[2] + parent[2])).abs() < 1e-9);
+        asm.mate_points(1, 0, "symmetric_y", -2., points)
+            .unwrap_err();
     }
 
     #[test]

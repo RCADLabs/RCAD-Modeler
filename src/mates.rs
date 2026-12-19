@@ -35,6 +35,9 @@ impl Mate {
             "slot_x",
             "slot_y",
             "slot_z",
+            "symmetric_x",
+            "symmetric_y",
+            "symmetric_z",
         ]
         .into_iter()
         .find(|&m| m == mode)
@@ -63,7 +66,7 @@ impl Mate {
             "seat" | "center" if rest.is_empty() => [[0.; 3]; 2],
             "point" | "distance_x" | "distance_y" | "distance_z" | "face" | "concentric"
             | "angle" | "tangent" | "limit_x" | "limit_y" | "limit_z" | "slot_x" | "slot_y"
-            | "slot_z"
+            | "slot_z" | "symmetric_x" | "symmetric_y" | "symmetric_z"
                 if rest.len() == 1 =>
             {
                 serde_json::from_str(rest[0]).map_err(|_| bad())?
@@ -84,6 +87,10 @@ impl Mate {
     pub fn datum(&self) -> bool {
         !matches!(self.mode, "seat" | "center")
     }
+    fn symmetric_axis(self) -> Option<usize> {
+        let axis = self.mode.strip_prefix("symmetric_")?;
+        ["x", "y", "z"].iter().position(|&a| a == axis)
+    }
     fn travel_axis(self) -> Option<usize> {
         let axis = self
             .mode
@@ -96,7 +103,7 @@ impl Mate {
             "seat" => k == 2,
             "center" => k < 2,
             "point" | "face" | "concentric" | "angle" | "tangent" => true,
-            "slot_x" | "slot_y" | "slot_z" => true,
+            "slot_x" | "slot_y" | "slot_z" | "symmetric_x" | "symmetric_y" | "symmetric_z" => true,
             _ => {
                 self.travel_axis() == Some(k)
                     || self.mode == ["distance_x", "distance_y", "distance_z"][k]
@@ -263,12 +270,21 @@ impl Assembly {
                     let delta = if m.datum() {
                         let offset = self.comps[i].local_offset(m.points[1])[k]
                             - self.comps[m.child].local_offset(m.points[0])[k];
+                        if m.symmetric_axis() == Some(k) {
+                            let child_offset = self.comps[m.child].local_offset(m.points[0])[k];
+                            let parent_offset = self.comps[i].local_offset(m.points[1])[k];
+                            positions[m.child][k] =
+                                2. * m.gap - positions[i][k] - parent_offset - child_offset;
+                            ready.push(m.child);
+                            continue;
+                        }
                         match m.travel_axis() {
                             Some(axis) if axis == k => {
                                 let travel = positions[m.child][k] - (positions[i][k] + offset);
                                 offset + travel.clamp(-m.gap, m.gap)
                             }
                             Some(_) => offset,
+                            None if m.symmetric_axis().is_some() => offset,
                             None => offset + m.gap,
                         }
                     } else {
