@@ -153,6 +153,10 @@ Insert the same part twice, open the second component, pick a face on each and c
 
 Open [slider.rcada](samples/slider.rcada) and move the upper flange along X. Try 25 mm: it stops at 10 mm. To set this up yourself, insert two parts and select the fixed part as the parent. Set the two local datum points and enter **10 mm** for **Gap**. Choose **Slot → X**. The second part can move 10 mm either way along world X, while its Y and Z datums stay aligned. Choose **Limit → X** instead to leave Y and Z free. **Symmetric → X** mirrors the parent datum across the world plane at the Gap coordinate (the Gap may be negative). A **Gear** mate turns the child opposite to the parent by the ratio you enter as the Gap, so a Gap of 2 gives a child angle of −2 × the parent angle. Gears chain. A **Width** mate centers the child point on the midpoint of two parent points. A **Path** mate keeps the child point on the straight segment between two parent points; drag the child to slide it along the path. To change from one to the other, release the old mate first.
 
+### Author an exploded view
+
+Select a component and enter its **Explode step**, the offset in mm where it should sit when fully exploded. Once any step is set, the **Explode** control in the assembly panel becomes a percent of every step, so 0 % is assembled and 100 % is fully exploded. Steps are saved with the assembly (`.rcada`). Agents set them with `assembly_explode` and render with `render_preview` and an `explode` percent. Steps move parts in straight lines, with no animation or auto-explode.
+
 ### Try a configurable part
 
 Open `samples/variants.rcadm` and switch between **Compact**, **Standard** and **Wide** above the feature tree. The bore follows the center of the plate and cuts through its full thickness. Open **Equations & configurations** to edit the numbers or expressions.

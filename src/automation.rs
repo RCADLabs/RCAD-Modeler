@@ -785,7 +785,7 @@ pub fn tools(bridge: bool) -> Vec<Value> {
         tool(
             "render_preview",
             "Render a preview",
-            "Render the document with the current camera and style and return a PNG. On an assembly, explode (mm) offsets each component by index along Z for a spread-out view; omit for the assembled view.",
+            "Render the document with the current camera and style and return a PNG. On an assembly, explode (mm) offsets each component by index along Z for a spread-out view; omit for the assembled view. When assembly_explode steps are set, explode is instead a percent of each step.",
             json!({"max_side": side.clone(), "explode": {"type": "number"}}),
             &[],
             READ,
@@ -819,6 +819,14 @@ pub fn tools(bridge: bool) -> Vec<Value> {
             "Seat and center use bounds. Point matches local XYZ datums; distance_x/y/z offsets one world coordinate by gap. limit_x/y/z allows travel within ±gap of the parent datum on one world axis. slot_x/y/z also aligns the other two coordinates. Both require two local points and nonnegative gap. symmetric_x/y/z mirrors the parent datum across the world plane at coordinate gap on that axis (gap may be negative) and aligns the other two coordinates. face makes two opposite planar faces meet (child_face/parent_face, optional gap). concentric aligns two cylindrical axes. angle tilts two faces to a signed angle (in angle). tangent brings two faces touching with opposite normals. gear turns the child opposite to the parent by the ratio in gap (child angle = -gap x parent angle). width centers the child datum on the midpoint of two parent points (child_point, parent_point, parent_point2). path keeps the child datum on the segment between the two parent points. Clear releases all child mates.",
             json!({"component":{"type":"string"},"parent":{"type":"string"},"mode":{"type":"string","enum":["seat","center","clear","point","distance_x","distance_y","distance_z","limit_x","limit_y","limit_z","slot_x","slot_y","slot_z","symmetric_x","symmetric_y","symmetric_z","gear","width","path","face","concentric","angle","tangent"]},"child_face":{"type":"integer","minimum":0},"parent_face":{"type":"integer","minimum":0},"child_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point2":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"gap":{"type":"number"},"angle":{"type":"number","description":"angle mate: the signed angle in degrees between the two face normals"}}),
             &["component", "mode"],
+            SET,
+        ),
+        tool(
+            "assembly_explode",
+            "Set an exploded-view step",
+            "Set where a component moves in the exploded view: an offset in mm at 100 %. render_preview then takes explode as a percent of every step. All steps zero clears the exploded view.",
+            json!({"component": {"type": "string"}, "offset": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}}),
+            &["component", "offset"],
             SET,
         ),
         tool(
@@ -2296,6 +2304,19 @@ pub fn call(m: &mut Model, roots: &Roots, name: &str, a: &Value) -> Result<Vec<V
             m.rebuild();
             Ok(vec![text(format!("Updated mates for #{child}."))])
         }
+        "assembly_explode" => {
+            let i = component(m, a)?;
+            let offset = triple(a, "offset")?.context("offset required")?;
+            ensure!(
+                offset.iter().all(|v| v.abs() <= 1e6),
+                "offset must be within 1,000,000 mm"
+            );
+            let asm = m.assembly.as_mut().context("no assembly is open")?;
+            asm.comps[i].blast = offset;
+            m.dirty = true;
+            m.rebuild();
+            Ok(vec![text(format!("Set the exploded-view step of #{i}."))])
+        }
         "assembly_remove" => {
             let i = component(m, a)?;
             let asm = m.assembly.as_mut().context("no assembly is open")?;
@@ -2553,10 +2574,19 @@ pub fn preview(m: &Model, side: u32, explode: f64) -> Result<Vec<u8>> {
         "there is no geometry to render yet"
     );
     let mut meshes = m.meshes();
-    for (i, mesh) in meshes.iter_mut().enumerate() {
-        if explode != 0. {
+    if let (Some(asm), true) = (&m.assembly, explode != 0.) {
+        for (i, (c, mesh)) in asm
+            .comps
+            .iter()
+            .filter(|c| c.visible)
+            .zip(&mut meshes)
+            .enumerate()
+        {
+            let shift = asm.explode_shift(i, c, explode);
             for p in &mut mesh.points {
-                p[2] += explode * i as f64;
+                for k in 0..3 {
+                    p[k] += shift[k];
+                }
             }
         }
     }
@@ -2888,6 +2918,7 @@ pub fn inspect(m: &Model) -> Value {
                     "path": shown(&c.path),
                     "reference": crate::import::foreign(&c.path),
                     "position": c.pos,
+                    "explode_step": c.blast,
                     "axis": AXES[c.axis.min(2)],
                     "angle": c.angle,
                     "visible": c.visible,

@@ -137,6 +137,7 @@ fn read_model(path: &Path) -> Result<Assembly, String> {
         axis: 2,
         angle: 0.,
         visible: true,
+        blast: [0.; 3],
         frame: if single_embed {
             ir.model.occurrences[0].transform.map(|t| t.affine_rows())
         } else {

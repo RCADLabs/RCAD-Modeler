@@ -439,7 +439,7 @@ mod tests {
         assert!(init["result"]["capabilities"]["resources"].is_object());
         let listing = rpc(&mut b, "tools/list", Value::Null);
         let tools = listing["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 31);
         assert!(tools.iter().any(|t| t["name"] == "assembly_mate"));
         let strict = rpc(
             &mut b,
@@ -511,7 +511,7 @@ mod tests {
         let mut b = Backend::Bridge(Bridge::new(&addr, token).unwrap());
         let listing = rpc(&mut b, "tools/list", Value::Null);
         let tools = listing["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 32);
+        assert_eq!(tools.len(), 33);
         assert!(tools.iter().any(|t| t["name"] == "assembly_mate"));
         let reply = rpc(
             &mut b,

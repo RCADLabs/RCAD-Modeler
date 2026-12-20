@@ -506,6 +506,8 @@ struct Comp {
     frame: Option<[[f64; 4]; 3]>,
     /// The part's own material density in g/cm³, used by the bill of materials.
     density: f64,
+    /// Where the exploded view moves this component, in mm at 100 %.
+    blast: [f64; 3],
     tri: TriMesh,
 }
 impl Comp {
@@ -574,6 +576,7 @@ impl Comp {
             angle: 0.,
             visible: true,
             frame: None,
+            blast: [0.; 3],
             tri: model::mesh(&body),
         })
     }
@@ -734,13 +737,25 @@ struct Assembly {
 }
 
 impl Assembly {
+    /// Where the exploded view moves a component. With authored steps, `explode` is a percent
+    /// of each step; without any, each visible component rises `explode` mm per position.
+    fn explode_shift(&self, visible_index: usize, comp: &Comp, explode: f64) -> [f64; 3] {
+        if self.comps.iter().any(|c| c.blast != [0.; 3]) {
+            comp.blast.map(|v| v * explode / 100.)
+        } else {
+            [0., 0., explode * visible_index as f64]
+        }
+    }
     fn merged(&self, explode: f64) -> TriMesh {
         let mut merged = TriMesh::default();
         for (i, c) in self.comps.iter().filter(|c| c.visible).enumerate() {
             let mut mesh = c.placed();
             if explode != 0. {
+                let shift = self.explode_shift(i, c, explode);
                 for p in &mut mesh.points {
-                    p[2] += explode * i as f64;
+                    for k in 0..3 {
+                        p[k] += shift[k];
+                    }
                 }
             }
             merged.append(mesh);
@@ -748,7 +763,9 @@ impl Assembly {
         merged
     }
     fn to_text(&self) -> String {
-        let mut out = String::from(if self.mates.iter().any(mates::Mate::datum) {
+        let mut out = String::from(if self.comps.iter().any(|c| c.blast != [0.; 3]) {
+            "RCADASSEMBLY 6\n"
+        } else if self.mates.iter().any(mates::Mate::datum) {
             "RCADASSEMBLY 5\n"
         } else if self.comps.iter().any(|c| c.variant.is_some()) {
             "RCADASSEMBLY 4\n"
@@ -789,6 +806,10 @@ impl Assembly {
                 );
                 out.push('\n');
             }
+            if c.blast != [0.; 3] {
+                out.pop();
+                out += &format!("\tblast={},{},{}\n", c.blast[0], c.blast[1], c.blast[2]);
+            }
         }
         for m in &self.mates {
             out += &format!("M\t{}\t{}\t{}\t{}\n", m.child, m.parent, m.mode(), m.gap);
@@ -824,6 +845,7 @@ impl Assembly {
                     | "RCADASSEMBLY 3"
                     | "RCADASSEMBLY 4"
                     | "RCADASSEMBLY 5"
+                    | "RCADASSEMBLY 6"
             )
         ) {
             return Err("This is not an RCAD assembly file.".into());
@@ -833,7 +855,7 @@ impl Assembly {
             let f: Vec<&str> = line.split('\t').collect();
             if matches!(
                 header,
-                Some("RCADASSEMBLY 3" | "RCADASSEMBLY 4" | "RCADASSEMBLY 5")
+                Some("RCADASSEMBLY 3" | "RCADASSEMBLY 4" | "RCADASSEMBLY 5" | "RCADASSEMBLY 6")
             ) && f.first() == Some(&"M")
             {
                 asm.mates.push(mates::Mate::parse(&f)?);
@@ -852,6 +874,13 @@ impl Assembly {
             if !allowed(&component) {
                 return Err("component is missing or outside the read roots".into());
             }
+            let blast = rest.iter().find_map(|s| s.strip_prefix("blast="));
+            let rest: Vec<&str> = rest
+                .iter()
+                .copied()
+                .filter(|s| !s.starts_with("blast="))
+                .collect();
+            let rest = &rest[..];
             let variant = rest.first().and_then(|s| s.strip_prefix("config="));
             let rest = if variant.is_some() { &rest[1..] } else { rest };
             match Comp::load_variant(&component, variant) {
@@ -871,6 +900,11 @@ impl Assembly {
                     c.axis = (num(axis)? as usize).min(2);
                     c.angle = num(angle)?;
                     c.visible = visible == "1";
+                    if let Some(b) = blast {
+                        let v = b.split(',').map(num).collect::<Result<Vec<_>, _>>()?;
+                        c.blast = <[f64; 3]>::try_from(v)
+                            .map_err(|_| "Invalid exploded-view step".to_string())?;
+                    }
                     asm.comps.push(c);
                 }
                 Err(error) => return Err(format!("Missing or invalid component {path}: {error}.")),
@@ -2612,13 +2646,14 @@ impl App {
         };
         ui.label(egui::RichText::new(format!("{I_VIEW}  {}", self.part_name())).strong());
         let explode_before = self.explode;
+        let authored = asm.comps.iter().any(|c| c.blast != [0.; 3]);
         ui.horizontal(|ui| {
             ui.label("Explode");
             ui.add(
                 egui::DragValue::new(&mut self.explode)
                     .speed(1.)
                     .range(0.0..=100000.)
-                    .suffix(" mm"),
+                    .suffix(if authored { " %" } else { " mm" }),
             );
         });
         if self.explode != explode_before {
@@ -2739,6 +2774,14 @@ impl App {
                         for m in asm.mates.iter().filter(|m|m.child==i){
                             ui.label(format!("{} → {}<{}> · {} mm",m.mode(),names[m.parent],m.parent+1,m.gap));
                         }
+                        ui.horizontal(|ui| {
+                            ui.label("Explode step");
+                            for v in &mut c.blast {
+                                if ui.add(mm(v)).changed() {
+                                    changed = true;
+                                }
+                            }
+                        });
                         if ui.small_button("Release mates").clicked(){align=Some((i,2));}
                     });
                 });
@@ -5465,6 +5508,7 @@ mod tests {
             visible: true,
             frame: None,
             density: 7.85,
+            blast: [0.; 3],
             tri: model::mesh(&body),
         }
     }
@@ -5671,6 +5715,7 @@ mod tests {
             axis: 2,
             angle: 0.,
             visible: true,
+            blast: [0.; 3],
             frame: None,
             density: 7.85,
             tri,
@@ -6014,6 +6059,53 @@ mod tests {
             }
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn exploded_steps_scale_with_the_percent_and_survive_a_save() {
+    let mut asm = Assembly::default();
+    for name in ["bracket", "flange"] {
+        asm.comps
+            .push(Comp::load(Path::new(&format!("samples/{name}.rcadm"))).unwrap());
+    }
+    // Without steps, components rise by index along Z.
+    let plain = asm.merged(10.).bounds().unwrap();
+    assert!(plain.1[2] > asm.merged(0.).bounds().unwrap().1[2]);
+    asm.comps[1].blast = [30., 0., 0.];
+    let rest = asm.merged(0.).bounds().unwrap();
+    let half = asm.merged(50.).bounds().unwrap();
+    let full = asm.merged(100.).bounds().unwrap();
+    // The bracket stays; the flange slides along X by half, then all, of its step.
+    let width = |b: ([f64; 3], [f64; 3])| b.1[0] - b.0[0];
+    let (grow_half, grow_full) = (width(half) - width(rest), width(full) - width(rest));
+    assert!(half.1[2] == rest.1[2] && full.1[2] == rest.1[2]);
+    assert!(grow_half >= 0. && grow_half <= grow_full && grow_full <= 30. + 1e-9);
+    assert!(grow_full > 0., "{grow_full}");
+    let text = asm.to_text();
+    assert!(text.starts_with("RCADASSEMBLY 6") && text.contains("blast=30,0,0"));
+    let back = Assembly::from_text(&text, Path::new("sample.rcada"))
+        .unwrap()
+        .0;
+    assert_eq!(back.comps[1].blast, [30., 0., 0.]);
+    assert_eq!(back.comps[0].blast, [0.; 3]);
+    let (x, y) = (
+        back.merged(100.).bounds().unwrap(),
+        asm.merged(100.).bounds().unwrap(),
+    );
+    for k in 0..3 {
+        assert!(
+            (x.0[k] - y.0[k]).abs() < 1e-6 && (x.1[k] - y.1[k]).abs() < 1e-6,
+            "{x:?} {y:?}"
+        );
+    }
+    assert!(
+        Assembly::from_text(
+            &text.replace("blast=30,0,0", "blast=1,2"),
+            Path::new("sample.rcada")
+        )
+        .is_err()
+    );
 }
 
 #[cfg(test)]
