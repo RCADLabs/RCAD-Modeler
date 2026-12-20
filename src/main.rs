@@ -1135,6 +1135,25 @@ fn mapped(shape: &Shape, m: impl Fn([f64; 2]) -> [f64; 2]) -> Shape {
     }
 }
 
+/// Offset of a circle or a slot: both keep their centre line and change only the radius.
+fn round_offset(shape: &Shape, d: f64) -> Option<Shape> {
+    match shape {
+        Shape::Circle { x, y, r } if r + d > 1e-6 => Some(Shape::Circle {
+            x: *x,
+            y: *y,
+            r: r + d,
+        }),
+        Shape::Slot { x1, y1, x2, y2, r } if r + d > 1e-6 => Some(Shape::Slot {
+            x1: *x1,
+            y1: *y1,
+            x2: *x2,
+            y2: *y2,
+            r: r + d,
+        }),
+        _ => None,
+    }
+}
+
 /// Sketch fillet: every corner of a closed polygon replaced by a true arc of radius `r`.
 fn rounded(outline: &[[f64; 2]], r: f64) -> Vec<[f64; 3]> {
     let n = outline.len();
@@ -3720,6 +3739,10 @@ impl App {
                 }
                 Some((i, Op::Offset)) => {
                     if edit.f.relations.trim().is_empty()
+                        && let Some(copy) = edit.f.shapes.get(i).and_then(|s| round_offset(s, self.offset))
+                    {
+                        edit.f.shapes.push(copy);
+                    } else if edit.f.relations.trim().is_empty()
                         && let Some(shape) = edit.f.shapes.get(i)
                         && matches!(shape, Shape::Rect { .. } | Shape::Poly(_) | Shape::Ngon { .. } | Shape::Arcs(_))
                     {
@@ -3729,7 +3752,7 @@ impl App {
                             self.status = "That offset would collapse or cross itself.".into();
                         }
                     } else {
-                        self.status = "Offset works on a rectangle, polygon or arc profile without relations.".into();
+                        self.status = "Offset works on a circle, slot, rectangle, polygon or arc profile without relations.".into();
                     }
                 }
                 Some((i, Op::MirrorH)) => edit.f.shapes.push(mapped(&edit.f.shapes[i], |p| [-p[0], p[1]])),
@@ -5415,6 +5438,49 @@ mod tests {
         assert_eq!(a.mates.len(), 3);
         a.remove_component(1);
         assert!(a.mates.is_empty());
+    }
+
+    #[test]
+    fn circle_and_slot_offsets_keep_the_centre_and_reject_collapse() {
+        let circle = Shape::Circle {
+            x: 3.,
+            y: 1.,
+            r: 2.,
+        };
+        assert_eq!(
+            round_offset(&circle, 1.5),
+            Some(Shape::Circle {
+                x: 3.,
+                y: 1.,
+                r: 3.5
+            })
+        );
+        assert_eq!(round_offset(&circle, -2.), None);
+        let slot = Shape::Slot {
+            x1: 0.,
+            y1: 0.,
+            x2: 10.,
+            y2: 0.,
+            r: 2.,
+        };
+        assert_eq!(
+            round_offset(&slot, -1.),
+            Some(Shape::Slot {
+                x1: 0.,
+                y1: 0.,
+                x2: 10.,
+                y2: 0.,
+                r: 1.
+            })
+        );
+        assert_eq!(round_offset(&slot, -2.5), None);
+        let square = Shape::Rect {
+            x: 0.,
+            y: 0.,
+            w: 4.,
+            h: 4.,
+        };
+        assert_eq!(round_offset(&square, 1.), None);
     }
 
     #[test]
