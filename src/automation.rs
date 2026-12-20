@@ -618,6 +618,14 @@ pub fn tools(bridge: bool) -> Vec<Value> {
             (false, true, false),
         ),
         tool(
+            "pack_and_go",
+            "Pack the assembly into a folder",
+            "Copy the open assembly and every part file it uses into the folder of the given .rcada path, below the write root, and write the assembly there with bare part names so the folder opens anywhere. Parts that share a name get a number. Nothing is written if a part file is missing or a file would be replaced without overwrite.",
+            json!({"path": {"type": "string"}, "overwrite": {"type": "boolean"}}),
+            &["path"],
+            (false, true, false),
+        ),
+        tool(
             "doc_inspect",
             "Inspect the document",
             "The feature tree with each feature's settings and build error, the rollback point, undo depth, the body (volume in mm³, surface area, bounds, centre of gravity, mass at the density), assembly components, display and camera.",
@@ -1813,6 +1821,33 @@ pub fn call(m: &mut Model, roots: &Roots, name: &str, a: &Value) -> Result<Vec<V
         }
         "doc_open" => open(m, roots, a),
         "doc_save" => save(m, roots, a),
+        "pack_and_go" => {
+            let asm = m.assembly.as_ref().context("no assembly is open")?;
+            ensure!(
+                asm.missing.is_empty(),
+                "the assembly is missing components: {}",
+                asm.missing.join("; ")
+            );
+            let overwrite = flag(a, "overwrite")? == Some(true);
+            let target = roots.write(
+                text_arg(a, "path")?.context("\"path\" is required")?,
+                "rcada",
+                overwrite,
+            )?;
+            let (dir, name) = (
+                target.parent().context("path needs a folder")?,
+                target.file_name().context("path needs a file name")?,
+            );
+            let files = asm
+                .pack(dir, &name.to_string_lossy(), overwrite)
+                .map_err(anyhow::Error::msg)?;
+            let shown: Vec<_> = files.iter().map(|f| shown(f)).collect();
+            Ok(vec![text(format!(
+                "Packed {} files: {}.",
+                files.len(),
+                shown.join(", ")
+            ))])
+        }
         "doc_inspect" => json_content(&inspect(m)),
         "design_set" => {
             let source = text_arg(a, "source")?;

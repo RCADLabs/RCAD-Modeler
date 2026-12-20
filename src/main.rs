@@ -763,6 +763,10 @@ impl Assembly {
         merged
     }
     fn to_text(&self) -> String {
+        self.to_text_with(&|c| c.path.display().to_string())
+    }
+    /// The file text with each component written under the path that `name` gives it.
+    fn to_text_with(&self, name: &dyn Fn(&Comp) -> String) -> String {
         let mut out = String::from(if self.comps.iter().any(|c| c.blast != [0.; 3]) {
             "RCADASSEMBLY 6\n"
         } else if self.mates.iter().any(mates::Mate::datum) {
@@ -779,7 +783,7 @@ impl Assembly {
         for c in &self.comps {
             out += &format!(
                 "C\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                c.path.display(),
+                name(c),
                 c.pos[0],
                 c.pos[1],
                 c.pos[2],
@@ -825,6 +829,69 @@ impl Assembly {
             }
         }
         out
+    }
+    /// Pack and Go: copy every component file into `dir` and write the assembly there as
+    /// `assembly`, with each component named by its bare file name so the folder opens anywhere.
+    /// Two different files that share a name get a number added. Nothing is written if any
+    /// file is missing or would be replaced without `overwrite`. Returns the files written.
+    fn pack(&self, dir: &Path, assembly: &str, overwrite: bool) -> Result<Vec<PathBuf>, String> {
+        let mut names: std::collections::HashMap<PathBuf, String> = Default::default();
+        let mut taken = std::collections::HashSet::from([assembly.to_lowercase()]);
+        for c in &self.comps {
+            if names.contains_key(&c.path) {
+                continue;
+            }
+            if !c.path.is_file() {
+                return Err(format!("{} is not a file.", c.path.display()));
+            }
+            let file = c.path.file_name().ok_or("A component has no file name.")?;
+            let (stem, ext) = (
+                Path::new(file)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                Path::new(file)
+                    .extension()
+                    .map(|e| format!(".{}", e.to_string_lossy())),
+            );
+            let ext = ext.unwrap_or_default();
+            let mut name = format!("{stem}{ext}");
+            let mut n = 1;
+            while !taken.insert(name.to_lowercase()) {
+                n += 1;
+                name = format!("{stem}_{n}{ext}");
+            }
+            names.insert(c.path.clone(), name);
+        }
+        let mut targets: Vec<(PathBuf, PathBuf)> = vec![];
+        for (from, name) in &names {
+            targets.push((from.clone(), dir.join(name)));
+        }
+        targets.sort();
+        for (from, to) in &targets {
+            if to.exists()
+                && !overwrite
+                && std::fs::canonicalize(from).ok() != std::fs::canonicalize(to).ok()
+            {
+                return Err(format!("{} already exists.", to.display()));
+            }
+        }
+        let target = dir.join(assembly);
+        if target.exists() && !overwrite {
+            return Err(format!("{} already exists.", target.display()));
+        }
+        let mut written = vec![];
+        for (from, to) in targets {
+            if std::fs::canonicalize(&from).ok() != std::fs::canonicalize(&to).ok() {
+                std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+            }
+            written.push(to);
+        }
+        let text = self.to_text_with(&|c| names[&c.path].clone());
+        std::fs::write(&target, text).map_err(|e| format!("{}: {e}", target.display()))?;
+        written.push(target);
+        Ok(written)
     }
     /// The assembly, and a note for every component that could not be loaded.
     fn from_text(text: &str, file: &Path) -> Result<(Assembly, Vec<String>), String> {
@@ -2506,6 +2573,24 @@ impl App {
         }
     }
 
+    fn pack_dialog(&mut self) {
+        let Some(asm) = &self.assembly else { return };
+        let Some(target) = rfd::FileDialog::new()
+            .add_filter("RCAD assembly", &["rcada"])
+            .set_file_name("assembly.rcada")
+            .save_file()
+        else {
+            return;
+        };
+        let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+            return;
+        };
+        self.status = match asm.pack(dir, &name.to_string_lossy(), true) {
+            Ok(files) => format!("Packed {} files into {}.", files.len(), dir.display()),
+            Err(e) => format!("Pack and Go failed: {e}"),
+        };
+    }
+
     fn insert_component(&mut self) {
         let Some(paths) = rfd::FileDialog::new()
             .add_filter(
@@ -2898,6 +2983,15 @@ impl App {
                     self.save(true);
                 }
                 ui.separator();
+                if self.assembly.is_some()
+                    && ui
+                        .button("Pack and Go…")
+                        .on_hover_text("Copy the assembly and every part it uses into one folder")
+                        .clicked()
+                {
+                    ui.close();
+                    self.pack_dialog();
+                }
                 if ui.button("Export STEP…").clicked() {
                     ui.close();
                     self.export(false);
@@ -6106,6 +6200,56 @@ fn exploded_steps_scale_with_the_percent_and_survive_a_save() {
         )
         .is_err()
     );
+}
+
+#[cfg(test)]
+#[test]
+fn pack_and_go_copies_parts_renames_clashes_and_reopens_elsewhere() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (a, b, out) = (
+        scratch.path().join("a"),
+        scratch.path().join("b"),
+        scratch.path().join("pack"),
+    );
+    for d in [&a, &b, &out] {
+        std::fs::create_dir(d).unwrap();
+    }
+    // Two different parts that share a file name, in different folders.
+    std::fs::copy("samples/flange.rcadm", a.join("part.rcadm")).unwrap();
+    std::fs::copy("samples/bracket.rcadm", b.join("part.rcadm")).unwrap();
+    let mut asm = Assembly::default();
+    for path in [
+        a.join("part.rcadm"),
+        b.join("part.rcadm"),
+        a.join("part.rcadm"),
+    ] {
+        asm.comps.push(Comp::load(&path).unwrap());
+    }
+    asm.comps[1].pos = [50., 0., 0.];
+    let files = asm.pack(&out, "set.rcada", false).unwrap();
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert!(out.join("part.rcadm").is_file() && out.join("part_2.rcadm").is_file());
+    let text = std::fs::read_to_string(out.join("set.rcada")).unwrap();
+    assert!(text.contains("C\tpart.rcadm\t") && text.contains("C\tpart_2.rcadm\t"));
+    assert!(!text.contains(scratch.path().to_str().unwrap()));
+    let back = Assembly::from_text(&text, &out.join("set.rcada"))
+        .unwrap()
+        .0;
+    assert_eq!(back.comps.len(), 3);
+    for (x, y) in back.comps.iter().zip(&asm.comps) {
+        assert_eq!(x.pos, y.pos);
+        assert_eq!(x.tri.bounds(), y.tri.bounds());
+    }
+    // A second pack refuses to replace the files; with overwrite it succeeds.
+    let again = asm.pack(&out, "set.rcada", false);
+    assert!(again.is_err(), "{again:?}");
+    assert!(asm.pack(&out, "set.rcada", true).is_ok());
+    // A missing part writes nothing.
+    std::fs::remove_file(a.join("part.rcadm")).unwrap();
+    let empty = scratch.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert!(asm.pack(&empty, "x.rcada", false).is_err());
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
 }
 
 #[cfg(test)]

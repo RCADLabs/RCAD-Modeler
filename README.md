@@ -157,6 +157,10 @@ Open [slider.rcada](samples/slider.rcada) and move the upper flange along X. Try
 
 Select a component and enter its **Explode step**, the offset in mm where it should sit when fully exploded. Once any step is set, the **Explode** control in the assembly panel becomes a percent of every step, so 0 % is assembled and 100 % is fully exploded. Steps are saved with the assembly (`.rcada`). Agents set them with `assembly_explode` and render with `render_preview` and an `explode` percent. Steps move parts in straight lines, with no animation or auto-explode.
 
+### Pack and Go
+
+With an assembly open, **File → Pack and Go…** copies the assembly and every part it uses into one folder and writes the assembly there with bare part names, so the folder can be moved or sent as it is. Two different parts that share a file name get a number added. Agents use `pack_and_go` with a path below the write root; nothing is written if a part file is missing, or if a file would be replaced and `overwrite` is not set. Linked drawings are not copied.
+
 ### Try a configurable part
 
 Open `samples/variants.rcadm` and switch between **Compact**, **Standard** and **Wide** above the feature tree. The bore follows the center of the plate and cuts through its full thickness. Open **Equations & configurations** to edit the numbers or expressions.
