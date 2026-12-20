@@ -35,7 +35,13 @@ impl Background {
 }
 
 const AXES: [&str; 3] = ["x", "y", "z"];
-const HOLE_TYPES: [&str; 4] = ["simple", "counterbore", "countersink", "tapped"];
+const HOLE_TYPES: [&str; 5] = [
+    "simple",
+    "counterbore",
+    "countersink",
+    "tapped",
+    "far_counterbore",
+];
 const ISO: [f64; 3] = [-1., -1., 1.];
 const PRESETS: [(&str, [f64; 3]); 8] = [
     ("front", [0., -1., 0.]),
@@ -489,7 +495,7 @@ fn feature_properties(adding: bool) -> Value {
         "travel_v": {"type": "number", "description": "Sweep: travel along sketch V."},
         "hole_u": {"type": "number"}, "hole_v": {"type": "number"},
         "diameter": {"type": "number"},
-        "hole_type": {"type": "string", "enum": ["simple", "counterbore", "countersink", "tapped"]},
+        "hole_type": {"type": "string", "enum": ["simple", "counterbore", "countersink", "tapped", "far_counterbore"], "description": "far_counterbore steps a through hole from its far face: head_diameter and counterbore_depth give the bore, measured back from the bottom of the hole."},
         "head_diameter": {"type": "number"}, "counterbore_depth": {"type": "number"},
         "relations":{"type":"string","description":"Planar sketch: fix 0 0 0; h 0 1; distance 0 1 30; angle 0 1 1 2 90. Use profile:point across shapes."},
         "locations":{"type":"array","minItems":1,"maxItems":199,"items":xyz("XYZ displacement from the seed, mm"),"description":"Table offsets or successive path vertices, excluding the seed."},
@@ -2795,7 +2801,7 @@ fn named_params(f: &Feature, tri: &TriMesh, all: &[Feature], index: usize) -> Va
         }
         Kind::Sweep => json!({"travel_u": p[1], "travel_v": p[2]}),
         Kind::Hole => {
-            json!({"hole_u": p[0], "hole_v": p[1], "diameter": p[2], "hole_type": HOLE_TYPES[(p[3] as usize).min(3)], "head_diameter": p[4], "counterbore_depth": p[5], "thread": model::thread_note(p)})
+            json!({"hole_u": p[0], "hole_v": p[1], "diameter": p[2], "hole_type": HOLE_TYPES[(p[3] as usize).min(4)], "head_diameter": p[4], "counterbore_depth": p[5], "thread": model::thread_note(p)})
         }
         Kind::LinearPattern => {
             json!({"spacing": [p[0], p[1], p[2]], "count": f.count, "source": f.source})

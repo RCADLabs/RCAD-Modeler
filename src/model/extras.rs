@@ -226,7 +226,7 @@ pub fn hole_standard(p: &mut [f64; 6], size: &str, fit: usize) -> Result<(), Str
         }
         kind => {
             p[2] = clear[fit.min(2)];
-            if kind == 1 {
+            if matches!(kind, 1 | 4) {
                 p[4] = bore;
                 p[5] = d;
             }

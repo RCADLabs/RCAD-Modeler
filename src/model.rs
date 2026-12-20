@@ -862,7 +862,7 @@ fn hole(f: &Feature, pad: (f64, f64)) -> Result<Vec<Solid>, String> {
     }
     match f.p[3] {
         0. | 3. => {}
-        1. if head > r && f.p[5] > 0. && f.p[5] < depth => {}
+        1. | 4. if head > r && f.p[5] > 0. && f.p[5] < depth => {}
         2. if head > r && head - r < depth => {}
         _ => return Err(
             "Head diameter must exceed drill diameter and the head must fit within the hole depth."
@@ -876,6 +876,15 @@ fn hole(f: &Feature, pad: (f64, f64)) -> Result<Vec<Solid>, String> {
     let mut out = vec![];
     match f.p[3].round() as i32 {
         1 if head > r && f.p[5] > 0. => out.push(cylinder(start, dir, w, head, f.p[5] + lead)?),
+        // A far-side counterbore: a bore of `head` diameter that ends at the bottom of the
+        // hole and reaches back `p[5]` from it, for a through hole stepped from its far face.
+        4 if head > r && f.p[5] > 0. => out.push(cylinder(
+            top + dir * (depth - f.p[5]),
+            dir,
+            w,
+            head,
+            f.p[5] + pad.1,
+        )?),
         2 if head > r => {
             // A 90 degree cone, as a solid frustum from above the face down into the drilled hole.
             let circle = |radius: f64, z: f64| -> Wire {
@@ -2478,6 +2487,24 @@ mod tests {
         assert_eq!(f.shapes[2].edges().len(), 3 * 16);
         assert_eq!(*f.shapes[2].outline().last().unwrap(), [59., 39.]);
         assert!(!Shape::Open(vec![[0., 0.], [0., 0.]]).valid());
+    }
+
+    #[test]
+    fn a_far_side_counterbore_steps_a_through_hole_from_its_far_face() {
+        let mut hole = top_hole();
+        hole.amount = 20.;
+        hole.p[3] = 4.;
+        hole.p[4] = 12.;
+        hole.p[5] = 5.;
+        let v = volume(&[block(), hole.clone()]);
+        let expected = PI * 9. * 20. + PI * (36. - 9.) * 5.;
+        assert!(roughly(48000. - v, expected), "{v} {expected}");
+        // The bore must fit inside the depth, and be wider than the drill.
+        hole.p[5] = 25.;
+        assert!(rebuild(&[block(), hole.clone()], &mut vec![]).1[1].is_some());
+        hole.p[5] = 5.;
+        hole.p[4] = 4.;
+        assert!(rebuild(&[block(), hole], &mut vec![]).1[1].is_some());
     }
 
     #[test]

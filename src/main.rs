@@ -3829,7 +3829,7 @@ impl App {
                 }
                 Kind::Hole => {
                     ui.strong("Hole Type");
-                    for (i, name) in ["Simple", "Counterbore", "Countersink (90°)", "Tapped"].iter().enumerate() {
+                    for (i, name) in ["Simple", "Counterbore", "Countersink (90°)", "Tapped", "Far-side counterbore"].iter().enumerate() {
                         if ui.radio(edit.f.p[3].round() as usize == i, *name).clicked() {
                             edit.f.p[3] = i as f64;
                         }
@@ -3853,10 +3853,10 @@ impl App {
                     }
                     field(ui, "Diameter", &mut edit.f.p[2]);
                     field(ui, "Depth", &mut edit.f.amount);
-                    if matches!(edit.f.p[3].round() as usize, 1 | 2) {
+                    if matches!(edit.f.p[3].round() as usize, 1 | 2 | 4) {
                         field(ui, "Head diameter", &mut edit.f.p[4]);
                     }
-                    if edit.f.p[3].round() as usize == 1 {
+                    if matches!(edit.f.p[3].round() as usize, 1 | 4) {
                         field(ui, "Counterbore depth", &mut edit.f.p[5]);
                     }
                     ui.checkbox(&mut edit.f.reverse, "Drill along the plane normal instead of against it");
