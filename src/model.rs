@@ -132,6 +132,22 @@ pub enum Shape {
     Spline(Vec<[f64; 2]>),
     /// A reference centre line between two points: never part of the solid.
     Construction([f64; 2], [f64; 2]),
+    /// An open chain of straight pieces: what is left of a profile after a trim. Reference only.
+    Open(Vec<[f64; 2]>),
+    /// An open smooth curve through the points. Reference only.
+    OpenSpline(Vec<[f64; 2]>),
+    /// A parabola (`a` is the focal distance) or one branch of a hyperbola (semi-axes `a` and
+    /// `b`) about its vertex `x`, `y`, turned by `rot` degrees. `span` is the parameter on
+    /// each side: the distance along the parabola, or the hyperbolic angle. Reference only.
+    Conic {
+        x: f64,
+        y: f64,
+        a: f64,
+        b: f64,
+        rot: f64,
+        span: f64,
+        hyper: bool,
+    },
 }
 
 #[cfg(test)]
@@ -181,6 +197,30 @@ impl Shape {
             Shape::Arcs(v) => curves::arcs_outline(v),
             Shape::Spline(p) => curves::spline_outline(p),
             Shape::Construction(a, b) => vec![*a, *b],
+            Shape::Open(p) => p.clone(),
+            Shape::OpenSpline(p) => curves::open_spline_outline(p),
+            Shape::Conic {
+                x,
+                y,
+                a,
+                b,
+                rot,
+                span,
+                hyper,
+            } => {
+                let (s, c) = rot.to_radians().sin_cos();
+                (0..=48)
+                    .map(|i| {
+                        let t = span.abs() * (i as f64 / 24. - 1.);
+                        let (u, v) = if *hyper {
+                            (a.abs() * t.cosh(), b.abs() * t.sinh())
+                        } else {
+                            (t, t * t / (4. * a.abs().max(1e-12)))
+                        };
+                        [x + u * c - v * s, y + u * s + v * c]
+                    })
+                    .collect()
+            }
             Shape::Slot { x1, y1, x2, y2, r } => {
                 let base = (y2 - y1).atan2(x2 - x1);
                 let arc = |cx: f64, cy: f64, from: f64| {
@@ -207,14 +247,50 @@ impl Shape {
                 .collect(),
         };
         p.dedup();
-        if area(&p) < 0. {
+        if !self.open() && area(&p) < 0. {
             p.reverse();
         }
         p
     }
+    /// Reference geometry: drawn and used by trim and extend, never part of a solid.
+    pub fn open(&self) -> bool {
+        matches!(
+            self,
+            Shape::Construction(..) | Shape::Open(_) | Shape::OpenSpline(_) | Shape::Conic { .. }
+        )
+    }
+    /// The straight pieces of the outline; a closed shape also has the piece that closes it.
+    pub fn edges(&self) -> Vec<([f64; 2], [f64; 2])> {
+        let o = self.outline();
+        if self.open() {
+            o.windows(2).map(|w| (w[0], w[1])).collect()
+        } else {
+            (0..o.len()).map(|k| (o[k], o[(k + 1) % o.len()])).collect()
+        }
+    }
     pub fn valid(&self) -> bool {
-        if let Shape::Construction(a, b) = self {
-            return a != b && a.iter().chain(b).all(|x| x.is_finite());
+        match self {
+            Shape::Construction(a, b) => return a != b && a.iter().chain(b).all(|x| x.is_finite()),
+            Shape::Open(p) | Shape::OpenSpline(p) => {
+                return (2..=2000).contains(&p.len())
+                    && p.iter().flatten().all(|x| x.is_finite())
+                    && p.windows(2).any(|w| w[0] != w[1]);
+            }
+            Shape::Conic {
+                x,
+                y,
+                a,
+                b,
+                rot,
+                span,
+                ..
+            } => {
+                return [x, y, a, b, rot, span].iter().all(|v| v.is_finite())
+                    && *a > 0.
+                    && *b > 0.
+                    && *span > 0.;
+            }
+            _ => {}
         }
         let fine = match self {
             Shape::Arcs(v) => {
@@ -236,6 +312,10 @@ impl Shape {
             Shape::Arcs(_) => "Lines and arcs",
             Shape::Spline(_) => "Spline",
             Shape::Construction(..) => "Centre line",
+            Shape::Open(_) => "Trimmed line",
+            Shape::OpenSpline(_) => "Open spline",
+            Shape::Conic { hyper: true, .. } => "Hyperbola",
+            Shape::Conic { .. } => "Parabola",
             Shape::Slot { .. } => "Slot",
             Shape::Ngon { .. } => "Polygon",
             Shape::Ellipse { .. } => "Ellipse",
@@ -642,11 +722,7 @@ fn wire(f: &Feature, offset: f64, shape: &Shape, map: &dyn Fn([f64; 2]) -> [f64;
 
 /// One face per outer profile; profiles drawn inside another become holes in it.
 fn faces(f: &Feature, offset: f64) -> Result<Vec<Face>, String> {
-    let shapes: Vec<&Shape> = f
-        .shapes
-        .iter()
-        .filter(|s| s.valid() && !matches!(s, Shape::Construction(..)))
-        .collect();
+    let shapes: Vec<&Shape> = f.shapes.iter().filter(|s| s.valid() && !s.open()).collect();
     if shapes.is_empty() {
         return Err("The sketch has no closed profile.".into());
     }
@@ -928,7 +1004,7 @@ fn tools(f: &Feature, pad: (f64, f64), all: &[Feature]) -> Result<Vec<Solid>, St
             let points: Vec<[f64; 2]> = sketch
                 .shapes
                 .iter()
-                .filter(|s| !matches!(s, Shape::Construction(..)))
+                .filter(|s| !s.open())
                 .flat_map(Shape::outline)
                 .collect();
             if points.is_empty() || points.len() > 10000 {
@@ -1854,6 +1930,27 @@ fn shapes_text(shapes: &[Shape]) -> String {
                     .join(" ")
             ),
             Shape::Construction(a, b) => format!("K {} {} {} {}", a[0], a[1], b[0], b[1]),
+            Shape::Open(p) | Shape::OpenSpline(p) => format!(
+                "{} {}",
+                if matches!(s, Shape::Open(_)) {
+                    "O"
+                } else {
+                    "T"
+                },
+                p.iter()
+                    .map(|q| format!("{},{}", q[0], q[1]))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            Shape::Conic {
+                x,
+                y,
+                a,
+                b,
+                rot,
+                span,
+                hyper,
+            } => format!("X {x} {y} {a} {b} {rot} {span} {}", u8::from(*hyper)),
             Shape::Spline(p) => format!(
                 "Q {}",
                 p.iter()
@@ -1894,6 +1991,21 @@ fn shapes_from(text: &str) -> Option<Vec<Shape>> {
             },
             ("P", k) if k % 2 == 0 => Shape::Poly(n.chunks(2).map(|c| [c[0], c[1]]).collect()),
             ("K", 4) => Shape::Construction([n[0], n[1]], [n[2], n[3]]),
+            ("O", k) if k % 2 == 0 && k >= 4 => {
+                Shape::Open(n.chunks(2).map(|c| [c[0], c[1]]).collect())
+            }
+            ("T", k) if k % 2 == 0 && k >= 4 => {
+                Shape::OpenSpline(n.chunks(2).map(|c| [c[0], c[1]]).collect())
+            }
+            ("X", 7) => Shape::Conic {
+                x: n[0],
+                y: n[1],
+                a: n[2],
+                b: n[3],
+                rot: n[4],
+                span: n[5],
+                hyper: n[6] != 0.,
+            },
             ("Q", k) if k % 2 == 0 => Shape::Spline(n.chunks(2).map(|c| [c[0], c[1]]).collect()),
             ("A", k) if k % 3 == 0 => {
                 Shape::Arcs(n.chunks(3).map(|c| [c[0], c[1], c[2]]).collect())
@@ -2336,6 +2448,38 @@ mod tests {
     }
 
     /// The curved kernel used to accept a wrong solid here about one run in eight.
+    #[test]
+    fn open_shapes_are_saved_reloaded_and_never_become_part_of_the_solid() {
+        let plain = volume(&[block()]);
+        let mut f = block();
+        f.shapes
+            .push(Shape::Open(vec![[0., 0.], [30., 40.], [60., 0.]]));
+        f.shapes.push(Shape::OpenSpline(vec![
+            [1., 1.],
+            [20., 30.],
+            [40., 10.],
+            [59., 39.],
+        ]));
+        f.shapes.push(Shape::Conic {
+            x: 30.,
+            y: 20.,
+            a: 5.,
+            b: 3.,
+            rot: 15.,
+            span: 1.2,
+            hyper: true,
+        });
+        assert!(f.shapes.iter().all(Shape::valid));
+        assert!(close(volume(std::slice::from_ref(&f)), plain));
+        let text = shapes_text(&f.shapes);
+        assert_eq!(shapes_from(&text), Some(f.shapes.clone()));
+        // An open line is not closed by the outline, and an open spline ends at its last point.
+        assert_eq!(f.shapes[1].edges().len(), 2);
+        assert_eq!(f.shapes[2].edges().len(), 3 * 16);
+        assert_eq!(*f.shapes[2].outline().last().unwrap(), [59., 39.]);
+        assert!(!Shape::Open(vec![[0., 0.], [0., 0.]]).valid());
+    }
+
     #[test]
     fn countersink_cut_is_repeatable() {
         let mut sink = top_hole();

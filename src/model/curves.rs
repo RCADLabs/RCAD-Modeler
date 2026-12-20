@@ -116,6 +116,39 @@ pub fn spline_ctrl(p: &[P2], i: usize) -> (P2, P2) {
     )
 }
 
+/// An open smooth curve through the points, with the end tangents taken along the end chords.
+pub fn open_spline_outline(p: &[P2]) -> Vec<P2> {
+    let n = p.len();
+    if n < 3 {
+        return p.to_vec();
+    }
+    let mut out = vec![];
+    for i in 0..n - 1 {
+        let (p0, p1, p2, p3) = (
+            p[i.saturating_sub(1)],
+            p[i],
+            p[i + 1],
+            p[(i + 2).min(n - 1)],
+        );
+        let c1: P2 = std::array::from_fn(|k| p1[k] + (p2[k] - p0[k]) / 6.);
+        let c2: P2 = std::array::from_fn(|k| p2[k] - (p3[k] - p1[k]) / 6.);
+        for j in 0..16 {
+            let t = j as f64 / 16.;
+            let w = [
+                (1. - t).powi(3),
+                3. * t * (1. - t).powi(2),
+                3. * t * t * (1. - t),
+                t.powi(3),
+            ];
+            out.push(std::array::from_fn(|k| {
+                w[0] * p1[k] + w[1] * c1[k] + w[2] * c2[k] + w[3] * p2[k]
+            }));
+        }
+    }
+    out.push(p[n - 1]);
+    out
+}
+
 pub fn spline_outline(p: &[P2]) -> Vec<P2> {
     let n = p.len();
     let mut out = vec![];

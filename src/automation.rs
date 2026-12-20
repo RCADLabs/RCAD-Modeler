@@ -466,13 +466,13 @@ fn feature_properties(adding: bool) -> Value {
         "plane": {"type": "string", "enum": ["front", "top", "right"], "description": "Sketch plane. Z is up; front looks along +Y, top along -Z, right along -X."},
         "offset": {"type": "number", "description": "Distance of the sketch plane from the origin along its normal, mm."},
         "shapes": {"type": "array", "description": "Closed profiles in sketch coordinates (mm). A shape inside another is a hole.", "items": {"type": "object", "properties": {
-            "type": {"type": "string", "enum": ["rect", "circle", "polygon", "slot", "ngon", "ellipse", "arcs", "spline", "construction", "arc"]},
+            "type": {"type": "string", "enum": ["rect", "circle", "polygon", "slot", "ngon", "ellipse", "arcs", "spline", "construction", "arc", "open", "open_spline", "conic"]},
             "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"},
             "r": {"type": "number"}, "rx": {"type": "number"}, "ry": {"type": "number"},
             "cx": {"type": "number"}, "cy": {"type": "number"}, "start": {"type": "number"}, "end": {"type": "number", "description": "arc: the centre-point arc end angle in degrees, measured counter-clockwise from the X axis; start defaults to 0"},
             "x1": {"type": "number"}, "y1": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"},
             "sides": {"type": "integer", "minimum": 3}, "rotation": {"type": "number"},
-            "points": {"type": "array", "description": "polygon and spline: [x, y]. arcs: [x, y, bulge], where bulge is tan(arc angle / 4) of the segment to the next point, positive counter-clockwise, 0 or omitted for a straight line, 1 for a semicircle.", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3}}
+            "points": {"type": "array", "description": "polygon, spline, open and open_spline: [x, y] (open and open_spline are reference curves that never become part of a solid). conic: a parabola (a = focal distance) or, with hyperbola true, one hyperbola branch (semi-axes a and b) about its vertex x, y, turned by rotation degrees; span is the extent on each side (distance for a parabola, hyperbolic angle for a hyperbola). arcs: [x, y, bulge], where bulge is tan(arc angle / 4) of the segment to the next point, positive counter-clockwise, 0 or omitted for a straight line, 1 for a semicircle.", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3}}
         }, "required": ["type"]}},
         "amount": {"type": "number", "description": "Depth or height in mm; revolve angle in degrees; hole depth; chamfer distance; fillet radius; shell wall thickness; draft angle in degrees."},
         "reverse": {"type": "boolean", "description": "Work against the plane normal."},
@@ -1086,6 +1086,37 @@ fn shape_from(v: &Value) -> Result<Shape> {
                 _ => bail!("construction needs points [x1, y1, x2, y2]"),
             }
         }
+        "open" | "open_spline" => {
+            let points: Option<Vec<[f64; 2]>> =
+                v.get("points").and_then(Value::as_array).and_then(|p| {
+                    p.iter()
+                        .map(|q| {
+                            let q = q.as_array()?;
+                            let (x, y) = (q.first()?.as_f64()?, q.get(1)?.as_f64()?);
+                            (x.is_finite() && y.is_finite()).then_some([x, y])
+                        })
+                        .collect()
+                });
+            let points = points.context("points must be [x, y] pairs")?;
+            if t == "open" {
+                Shape::Open(points)
+            } else {
+                Shape::OpenSpline(points)
+            }
+        }
+        "conic" => Shape::Conic {
+            x: num("x")?,
+            y: num("y")?,
+            a: num("a")?,
+            b: if v.get("hyperbola").and_then(Value::as_bool) == Some(true) {
+                num("b")?
+            } else {
+                v.get("b").and_then(Value::as_f64).unwrap_or(1.)
+            },
+            rot: v.get("rotation").and_then(Value::as_f64).unwrap_or(0.),
+            span: num("span")?,
+            hyper: v.get("hyperbola").and_then(Value::as_bool) == Some(true),
+        },
         other => bail!("unknown shape type {other}"),
     };
     ensure!(
@@ -1103,6 +1134,19 @@ fn shape_json(s: &Shape) -> Value {
         Shape::Arcs(p) => json!({"type": "arcs", "points": p}),
         Shape::Spline(p) => json!({"type": "spline", "points": p}),
         Shape::Construction(a, b) => json!({"type": "construction", "points": [a, b]}),
+        Shape::Open(p) => json!({"type": "open", "points": p}),
+        Shape::OpenSpline(p) => json!({"type": "open_spline", "points": p}),
+        Shape::Conic {
+            x,
+            y,
+            a,
+            b,
+            rot,
+            span,
+            hyper,
+        } => {
+            json!({"type": "conic", "x": x, "y": y, "a": a, "b": b, "rotation": rot, "span": span, "hyperbola": hyper})
+        }
         Shape::Slot { x1, y1, x2, y2, r } => {
             json!({"type": "slot", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "r": r})
         }

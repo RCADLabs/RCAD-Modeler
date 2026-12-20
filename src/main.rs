@@ -83,6 +83,14 @@ enum Draw {
     Slot,
     Ngon,
     Ellipse,
+    /// An open curve through the clicked points. Reference only.
+    OpenSpline,
+    /// A parabola: click the vertex, then a point along its axis.
+    Parabola,
+    /// One branch of a hyperbola: click the vertex, then a point along its axis.
+    Hyperbola,
+    /// Click a line to cut it back to the nearest crossings.
+    Trim,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -109,7 +117,10 @@ struct Edit {
 impl Draw {
     /// Tools that collect a chain of points.
     fn chain(self) -> bool {
-        matches!(self, Draw::Line | Draw::Arc | Draw::Spline)
+        matches!(
+            self,
+            Draw::Line | Draw::Arc | Draw::Spline | Draw::OpenSpline
+        )
     }
 }
 
@@ -139,6 +150,11 @@ impl Edit {
         self.bulges.resize(self.pending.len(), 0.);
         let shape = if self.tool == Draw::Spline {
             Shape::Spline(self.pending.clone())
+        } else if self.tool == Draw::OpenSpline {
+            if self.pending.len() < 2 {
+                return;
+            }
+            Shape::OpenSpline(self.pending.clone())
         } else if self.bulges.iter().any(|b| *b != 0.) {
             Shape::Arcs(
                 self.pending
@@ -1118,6 +1134,9 @@ fn mapped(shape: &Shape, m: impl Fn([f64; 2]) -> [f64; 2]) -> Shape {
         }
         Shape::Construction(a, b) => Shape::Construction(m(*a), m(*b)),
         Shape::Spline(p) => Shape::Spline(p.iter().map(|q| m(*q)).collect()),
+        Shape::Open(p) => Shape::Open(p.iter().map(|q| m(*q)).collect()),
+        Shape::OpenSpline(p) => Shape::OpenSpline(p.iter().map(|q| m(*q)).collect()),
+        Shape::Conic { .. } => Shape::Open(shape.outline().into_iter().map(m).collect()),
         Shape::Arcs(v) => {
             // A mirror reverses the turn of every arc.
             let (o, x, y) = (m([0., 0.]), m([1., 0.]), m([0., 1.]));
@@ -1138,22 +1157,12 @@ fn mapped(shape: &Shape, m: impl Fn([f64; 2]) -> [f64; 2]) -> Shape {
 /// Every edge of the other sketch shapes: closed outlines, and centre lines as single edges.
 /// Curves are the polygon that the sketch already draws for them.
 fn sketch_edges(shapes: &[Shape], skip: usize) -> Vec<([f64; 2], [f64; 2])> {
-    let mut edges = vec![];
-    for shape in shapes
+    shapes
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != skip)
-        .map(|(_, s)| s)
-    {
-        if let Shape::Construction(a, b) = shape {
-            edges.push((*a, *b));
-        } else {
-            let outline = shape.outline();
-            let n = outline.len();
-            edges.extend((0..n).map(|k| (outline[k], outline[(k + 1) % n])));
-        }
-    }
-    edges
+        .flat_map(|(_, s)| s.edges())
+        .collect()
 }
 
 /// Where the line a to b, extended without limit, meets each edge: the parameter t of the
@@ -1216,6 +1225,164 @@ fn extend_line(
             .reduce(f64::max)
             .map(|t| Shape::Construction(at(t), b))
     }
+}
+
+/// A parabola or hyperbola branch whose axis runs from the vertex `a` toward the point `p`.
+fn conic_through(a: [f64; 2], p: [f64; 2], hyper: bool) -> Option<Shape> {
+    let (dx, dy) = (p[0] - a[0], p[1] - a[1]);
+    let d = dx.hypot(dy);
+    if d < 1e-9 {
+        return None;
+    }
+    let angle = dy.atan2(dx).to_degrees();
+    Some(Shape::Conic {
+        x: a[0],
+        y: a[1],
+        a: d / 2.,
+        b: d / 2.,
+        // A parabola opens along its local Y, a hyperbola branch along its local X.
+        rot: if hyper { angle } else { angle - 90. },
+        span: if hyper { 1.2 } else { d },
+        hyper,
+    })
+}
+
+/// Sketch trim by click. `points` is the line the click landed on (a closed loop when `closed`).
+/// The stretch of it between the two nearest crossings with `edges`, one on each side of the
+/// click, is cut away. Returns the pieces that remain: one open chain for a closed loop, up to
+/// two for an open line, and none when an open line has no crossing at all.
+fn trim_at(
+    points: &[[f64; 2]],
+    closed: bool,
+    click: [f64; 2],
+    edges: &[([f64; 2], [f64; 2])],
+) -> Option<Vec<Vec<[f64; 2]>>> {
+    let n = points.len();
+    let segs = if closed { n } else { n.checked_sub(1)? };
+    if segs == 0 {
+        return None;
+    }
+    let at = |k: usize| points[k % n];
+    // Position along the line: the segment number plus the fraction of that segment.
+    let pt = |s: f64| {
+        let k = s.floor() as usize;
+        let (p, q, u) = (at(k), at(k + 1), s - k as f64);
+        [p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u]
+    };
+    let mut cuts = vec![];
+    let (mut best, mut s_click) = (f64::MAX, 0.);
+    for k in 0..segs {
+        let (p, q) = (at(k), at(k + 1));
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let len2 = (d[0] * d[0] + d[1] * d[1]).max(1e-300);
+        let u = (((click[0] - p[0]) * d[0] + (click[1] - p[1]) * d[1]) / len2).clamp(0., 1.);
+        let gap = (p[0] + d[0] * u - click[0]).hypot(p[1] + d[1] * u - click[1]);
+        if gap < best {
+            (best, s_click) = (gap, k as f64 + u);
+        }
+        for &(e1, e2) in edges {
+            let e = [e2[0] - e1[0], e2[1] - e1[1]];
+            let den = d[0] * e[1] - d[1] * e[0];
+            if den.abs() <= 1e-12 * d[0].hypot(d[1]) * e[0].hypot(e[1]) {
+                continue;
+            }
+            let w = [e1[0] - p[0], e1[1] - p[1]];
+            let u = (w[0] * e[1] - w[1] * e[0]) / den;
+            let v = (w[0] * d[1] - w[1] * d[0]) / den;
+            if (0. ..1.).contains(&u) && (-1e-9..=1. + 1e-9).contains(&v) {
+                cuts.push(k as f64 + u);
+            }
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let before = cuts.iter().rev().find(|s| **s <= s_click).copied();
+    let after = cuts.iter().find(|s| **s > s_click).copied();
+    // The points of the line from position s0 to s1.
+    let chain = |s0: f64, s1: f64| {
+        let mut out = vec![pt(s0)];
+        let mut k = s0.floor() as usize + 1;
+        while (k as f64) < s1 - 1e-12 {
+            out.push(at(k));
+            k += 1;
+        }
+        out.push(pt(s1));
+        out
+    };
+    let long = |c: &Vec<[f64; 2]>| c.windows(2).any(|w| w[0] != w[1]);
+    if closed {
+        if cuts.len() < 2 {
+            return None;
+        }
+        let lo = before.unwrap_or(*cuts.last()? - n as f64);
+        let hi = after.unwrap_or(cuts[0] + n as f64);
+        return Some(vec![chain(hi, lo + n as f64)]);
+    }
+    let mut pieces = vec![];
+    if let Some(lo) = before.filter(|lo| *lo > 1e-9) {
+        pieces.push(chain(0., lo));
+    }
+    if let Some(hi) = after.filter(|hi| ((n - 1) as f64 - *hi) > 1e-9) {
+        pieces.push(chain(hi, (n - 1) as f64));
+    }
+    if before.is_none() && after.is_none() {
+        return Some(vec![]);
+    }
+    pieces.retain(long);
+    Some(pieces)
+}
+
+/// Close every loop that the open sketch lines make end to end. Each loop replaces the lines it
+/// used with one profile. Lines that do not close are left as they are.
+fn join_open(shapes: &[Shape]) -> (Vec<Shape>, usize) {
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-5;
+    let mut chains: Vec<(Vec<[f64; 2]>, Vec<usize>)> = shapes
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.open() && s.valid() && !matches!(s, Shape::Construction(..)))
+        .map(|(i, s)| (s.outline(), vec![i]))
+        .collect();
+    let (mut used, mut loops) = (vec![], vec![]);
+    while let Some((mut cur, mut from)) = chains.pop() {
+        loop {
+            let (s, e) = (cur[0], *cur.last().unwrap());
+            if cur.len() >= 4 && near(s, e) {
+                cur.pop();
+                loops.push(cur);
+                used.extend(from);
+                break;
+            }
+            let hit = chains.iter().position(|(c, _)| {
+                [c[0], *c.last().unwrap()]
+                    .iter()
+                    .any(|p| near(*p, e) || near(*p, s))
+            });
+            let Some(k) = hit else { break };
+            let (mut c, ids) = chains.remove(k);
+            from.extend(ids);
+            if near(c[0], e) {
+                cur.extend(c.into_iter().skip(1));
+            } else if near(*c.last().unwrap(), e) {
+                c.reverse();
+                cur.extend(c.into_iter().skip(1));
+            } else {
+                if near(c[0], s) {
+                    c.reverse();
+                }
+                c.extend(cur.drain(..).skip(1));
+                cur = c;
+            }
+        }
+    }
+    let n = loops.len();
+    let mut out: Vec<Shape> = shapes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !used.contains(i))
+        .map(|(_, s)| s.clone())
+        .collect();
+    out.extend(loops.into_iter().map(Shape::Poly).filter(Shape::valid));
+    (out, n)
 }
 
 /// Offset of a circle or a slot: both keep their centre line and change only the radius.
@@ -2862,6 +3029,10 @@ impl App {
                     ("(=)", "Straight Slot", Draw::Slot),
                     ("<>", "Polygon", Draw::Ngon),
                     ("(_)", "Ellipse", Draw::Ellipse),
+                    ("~-", "Open Spline", Draw::OpenSpline),
+                    ("U", "Parabola", Draw::Parabola),
+                    (")(", "Hyperbola", Draw::Hyperbola),
+                    ("><", "Trim  (click a line)", Draw::Trim),
                 ] {
                     if big(ui, icon, label, sketching, tool == Some(draw)) {
                         pick = Some(draw);
@@ -3782,7 +3953,8 @@ impl App {
                             Shape::Slot { x1, y1, x2, y2, r } => vec![("X1", x1), ("Y1", y1), ("X2", x2), ("Y2", y2), ("R", r)],
                             Shape::Ngon { x, y, r, rot, .. } => vec![("X", x), ("Y", y), ("R", r), ("Turn", rot)],
                             Shape::Ellipse { x, y, rx, ry } => vec![("X", x), ("Y", y), ("RX", rx), ("RY", ry)],
-                            Shape::Poly(points) | Shape::Spline(points) => points
+                            Shape::Conic { x, y, a, b, rot, span, .. } => vec![("X", x), ("Y", y), ("A", a), ("B", b), ("Turn", rot), ("Span", span)],
+                            Shape::Poly(points) | Shape::Spline(points) | Shape::Open(points) | Shape::OpenSpline(points) => points
                                 .iter_mut()
                                 .flat_map(|p| {
                                     let [a, b] = p;
@@ -3878,6 +4050,25 @@ impl App {
                     edit.f.shapes.push(mapped(&edit.f.shapes[i], |p| [p[0] + step[0], p[1] + step[1]]));
                 }
                 None => {}
+            }
+            if edit.f.shapes.iter().any(|s| s.open() && !matches!(s, Shape::Construction(..)))
+                && ui
+                    .small_button("Join open lines")
+                    .on_hover_text("Close every loop that the open lines make end to end into a profile")
+                    .clicked()
+            {
+                if !edit.f.relations.trim().is_empty() {
+                    self.status = "Clear relations before joining lines.".into();
+                } else {
+                    let (joined, n) = join_open(&edit.f.shapes);
+                    if n == 0 {
+                        self.status = "No open lines close a loop yet.".into();
+                    } else {
+                        edit.f.shapes = joined;
+                        edit.picked = None;
+                        self.status = format!("Joined {n} loop(s) into profiles.");
+                    }
+                }
             }
             if edit.f.shapes.is_empty() {
                 ui.weak("Nothing drawn yet. Pick a tool on the Sketch tab and click in the view. A shape drawn inside another becomes a hole.");
@@ -4150,15 +4341,57 @@ impl App {
                 (Draw::Select, _) => {
                     let cursor = to_px(pos);
                     edit.picked = edit.f.shapes.iter().position(|s| {
-                        let o = s.outline();
-                        (0..o.len()).any(|i| {
-                            let a = screen(edit.f.point(edit.f.offset, o[i]));
-                            let b = screen(edit.f.point(edit.f.offset, o[(i + 1) % o.len()]));
+                        s.edges().iter().any(|(a, b)| {
+                            let a = screen(edit.f.point(edit.f.offset, *a));
+                            let b = screen(edit.f.point(edit.f.offset, *b));
                             reach(cursor, a, b) < 7. * ppp as f64
                         })
                     });
                 }
-                (Draw::Line | Draw::Arc | Draw::Spline, _) => {
+                (Draw::Trim, _) => {
+                    let cursor = to_px(pos);
+                    let hit = edit
+                        .f
+                        .shapes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, s)| {
+                            s.edges()
+                                .iter()
+                                .map(|(a, b)| {
+                                    let a = screen(edit.f.point(edit.f.offset, *a));
+                                    let b = screen(edit.f.point(edit.f.offset, *b));
+                                    reach(cursor, a, b)
+                                })
+                                .reduce(f64::min)
+                                .filter(|d| *d < 7. * ppp as f64)
+                                .map(|d| (i, d))
+                        })
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|h| h.0);
+                    self.status = match hit {
+                        None => "Click a line of the sketch to trim it.".into(),
+                        Some(_) if !edit.f.relations.trim().is_empty() => {
+                            "Clear relations before trimming.".into()
+                        }
+                        Some(i) => {
+                            let shape = &edit.f.shapes[i];
+                            let edges = sketch_edges(&edit.f.shapes, i);
+                            match trim_at(&shape.outline(), !shape.open(), p, &edges) {
+                                Some(pieces) => {
+                                    edit.f.shapes.remove(i);
+                                    for (k, piece) in pieces.into_iter().enumerate() {
+                                        edit.f.shapes.insert(i + k, Shape::Open(piece));
+                                    }
+                                    edit.picked = None;
+                                    "Trimmed. Join open lines turns a closed loop of pieces back into a profile.".into()
+                                }
+                                None => "That line needs to cross other lines to be trimmed (a closed profile, twice).".into(),
+                            }
+                        }
+                    };
+                }
+                (Draw::Line | Draw::Arc | Draw::Spline | Draw::OpenSpline, _) => {
                     if first == Some(p) && edit.pending.len() >= 2 {
                         edit.close_chain();
                     } else if edit.pending.last() != Some(&p) {
@@ -4219,6 +4452,12 @@ impl App {
                             h: dy,
                         });
                     }
+                }
+                (Draw::Parabola | Draw::Hyperbola, Some((a, _))) => {
+                    if let Some(conic) = conic_through(a, p, edit.tool == Draw::Hyperbola) {
+                        edit.f.shapes.push(conic);
+                    }
+                    edit.pending.clear();
                 }
                 (Draw::Circle, Some((a, (_, _, d)))) => edit.f.shapes.push(Shape::Circle {
                     x: a[0],
@@ -4458,7 +4697,7 @@ impl App {
                 Color32::RED
             };
             let (stroke, color) = match shape {
-                Shape::Construction(..) => (
+                _ if shape.open() => (
                     Stroke::new(1.5, Color32::from_rgb(120, 170, 210)),
                     Color32::from_rgb(120, 170, 210),
                 ),
@@ -4469,6 +4708,9 @@ impl App {
                     [at(*a), at(*b)],
                     Stroke::new(1.5, Color32::from_rgb(120, 170, 210)),
                 );
+            } else if shape.open() {
+                let line: Vec<Pos2> = shape.outline().iter().map(|p| at(*p)).collect();
+                painter.add(egui::Shape::line(line, stroke));
             } else {
                 outline(f, f.offset, shape, stroke);
             }
@@ -4485,7 +4727,7 @@ impl App {
                     );
                 };
                 match shape {
-                    Shape::Poly(p) | Shape::Spline(p) => {
+                    Shape::Poly(p) | Shape::Spline(p) | Shape::Open(p) | Shape::OpenSpline(p) => {
                         for (j, &p) in p.iter().enumerate().take(128) {
                             mark(j, p);
                         }
@@ -4502,6 +4744,7 @@ impl App {
                     Shape::Rect { x, y, .. }
                     | Shape::Circle { x, y, .. }
                     | Shape::Ngon { x, y, .. }
+                    | Shape::Conic { x, y, .. }
                     | Shape::Ellipse { x, y, .. } => mark(0, [*x, *y]),
                     Shape::Slot { x1, y1, x2, y2, .. } => {
                         mark(0, [*x1, *y1]);
@@ -4527,9 +4770,13 @@ impl App {
                     [*x, *y],
                     format!("{} × {}", num(rx.abs() * 2.), num(ry.abs() * 2.)),
                 )),
-                Shape::Poly(_) | Shape::Arcs(_) | Shape::Spline(_) | Shape::Construction(..) => {
-                    None
-                }
+                Shape::Poly(_)
+                | Shape::Arcs(_)
+                | Shape::Spline(_)
+                | Shape::Construction(..)
+                | Shape::Open(_)
+                | Shape::OpenSpline(_)
+                | Shape::Conic { .. } => None,
             };
             if let Some((p, text)) = note {
                 painter.text(
@@ -4582,6 +4829,12 @@ impl App {
                     }),
                     _ => None,
                 };
+                if matches!(edit.tool, Draw::Parabola | Draw::Hyperbola)
+                    && let Some(c) = conic_through(*a, cursor, edit.tool == Draw::Hyperbola)
+                {
+                    let line: Vec<Pos2> = c.outline().iter().map(|p| at(*p)).collect();
+                    painter.add(egui::Shape::line(line, stroke));
+                }
                 match ghost {
                     Some(shape) => outline(f, f.offset, &shape, stroke),
                     None if edit.tool.chain() => {
@@ -4593,7 +4846,9 @@ impl App {
                             bulges[n - 1] = model::curves::next_bulge(&pts, &bulges, cursor);
                         }
                         pts.push(cursor);
-                        let line = if edit.tool == Draw::Spline && pts.len() >= 3 {
+                        let line = if edit.tool == Draw::OpenSpline && pts.len() >= 3 {
+                            model::curves::open_spline_outline(&pts)
+                        } else if edit.tool == Draw::Spline && pts.len() >= 3 {
                             let mut o = model::curves::spline_outline(&pts);
                             o.extend(o.first().copied());
                             o
@@ -5554,6 +5809,99 @@ mod tests {
         assert_eq!(a.mates.len(), 3);
         a.remove_component(1);
         assert!(a.mates.is_empty());
+    }
+
+    #[test]
+    fn click_trim_and_join_make_the_outline_of_two_overlapping_profiles() {
+        let circle = Shape::Circle {
+            x: 0.,
+            y: 0.,
+            r: 5.,
+        };
+        let bar = Shape::Rect {
+            x: 3.,
+            y: -2.,
+            w: 7.,
+            h: 4.,
+        };
+        let mut shapes = vec![circle, bar];
+        // Cut away the part of the circle inside the bar, then the part of the bar inside the circle.
+        let edges = sketch_edges(&shapes, 0);
+        let outside = trim_at(&shapes[0].outline(), true, [5., 0.], &edges).unwrap();
+        assert_eq!(outside.len(), 1);
+        let edges = sketch_edges(&shapes, 1);
+        let rest = trim_at(&shapes[1].outline(), true, [3., 0.], &edges).unwrap();
+        assert_eq!(rest.len(), 1);
+        shapes = vec![
+            Shape::Open(outside[0].clone()),
+            Shape::Open(rest[0].clone()),
+        ];
+        // Two chains that meet at both ends make one closed profile.
+        let (joined, loops) = join_open(&shapes);
+        assert_eq!(loops, 1);
+        assert_eq!(joined.len(), 1);
+        let area = model::area_of(&joined[0]);
+        assert!((96. ..100.).contains(&area), "{area}");
+        // Chains that do not close are kept.
+        let (kept, none) = join_open(&shapes[..1]);
+        assert_eq!((kept.len(), none), (1, 0));
+    }
+
+    #[test]
+    fn click_trim_splits_an_open_line_and_refuses_a_lone_profile() {
+        let line = Shape::Open(vec![[0., 0.], [5., 0.], [10., 0.]]);
+        let walls = [
+            Shape::Construction([3., -1.], [3., 1.]),
+            Shape::Construction([7., -1.], [7., 1.]),
+        ];
+        let shapes = [line.clone(), walls[0].clone(), walls[1].clone()];
+        let edges = sketch_edges(&shapes, 0);
+        // Between the walls: the line splits into two pieces.
+        let pieces = trim_at(&line.outline(), false, [5., 0.], &edges).unwrap();
+        assert_eq!(
+            pieces,
+            vec![vec![[0., 0.], [3., 0.]], vec![[7., 0.], [10., 0.]]]
+        );
+        // Before the first wall only the stretch up to it is cut away.
+        let pieces = trim_at(&line.outline(), false, [1., 0.], &edges).unwrap();
+        assert_eq!(pieces, vec![vec![[3., 0.], [5., 0.], [10., 0.]]]);
+        // A line that nothing crosses is removed whole.
+        let alone = trim_at(&line.outline(), false, [5., 0.], &[]).unwrap();
+        assert!(alone.is_empty());
+        // A closed profile crossed by nothing cannot be trimmed.
+        let square = Shape::Rect {
+            x: 0.,
+            y: 0.,
+            w: 2.,
+            h: 2.,
+        };
+        assert!(trim_at(&square.outline(), true, [1., 0.], &[]).is_none());
+    }
+
+    #[test]
+    fn conics_land_on_their_equations() {
+        let parabola = conic_through([1., 2.], [1., 6.], false).unwrap();
+        let outline = parabola.outline();
+        // Vertex at the middle, symmetric about the axis, and each point on y = x^2 / 4f.
+        assert_eq!(outline.len(), 49);
+        let (mid, a) = (outline[24], 2.);
+        assert!((mid[0] - 1.).abs() < 1e-9 && (mid[1] - 2.).abs() < 1e-9);
+        for p in &outline {
+            let (u, v) = (p[0] - 1., p[1] - 2.);
+            // The axis points along +Y, so the local coordinates are (x, y).
+            assert!((v - u * u / (4. * a)).abs() < 1e-9, "{p:?}");
+        }
+        let hyperbola = conic_through([0., 0.], [4., 0.], true).unwrap();
+        let outline = hyperbola.outline();
+        let (a, b) = (2., 2.);
+        for p in &outline {
+            assert!(
+                (p[0] * p[0] / (a * a) - p[1] * p[1] / (b * b) - 1.).abs() < 1e-9,
+                "{p:?}"
+            );
+        }
+        assert!(outline[24][0] > 1.99 && outline[24][0] < 2.01);
+        assert!(parabola.valid() && hyperbola.valid() && parabola.open());
     }
 
     #[test]

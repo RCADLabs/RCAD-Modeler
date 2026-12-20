@@ -104,7 +104,10 @@ impl Sketch {
                 s.radii.push(r);
             };
             match shape {
-                Shape::Poly(vertices) | Shape::Spline(vertices) => {
+                Shape::Poly(vertices)
+                | Shape::Spline(vertices)
+                | Shape::Open(vertices)
+                | Shape::OpenSpline(vertices) => {
                     for (j, &p) in vertices.iter().enumerate() {
                         add(j, p, None)
                     }
@@ -120,7 +123,8 @@ impl Sketch {
                 }
                 Shape::Rect { x, y, .. }
                 | Shape::Ngon { x, y, .. }
-                | Shape::Ellipse { x, y, .. } => add(0, [*x, *y], None),
+                | Shape::Ellipse { x, y, .. }
+                | Shape::Conic { x, y, .. } => add(0, [*x, *y], None),
                 Shape::Circle { x, y, r } => add(0, [*x, *y], Some(r.abs())),
                 Shape::Slot { x1, y1, x2, y2, .. } => {
                     add(0, [*x1, *y1], None);
@@ -135,7 +139,10 @@ impl Sketch {
         let mut pts = self.points.iter().copied();
         for shape in shapes {
             match shape {
-                Shape::Poly(vertices) | Shape::Spline(vertices) => {
+                Shape::Poly(vertices)
+                | Shape::Spline(vertices)
+                | Shape::Open(vertices)
+                | Shape::OpenSpline(vertices) => {
                     for p in vertices {
                         *p = pts.next().unwrap()
                     }
@@ -152,6 +159,7 @@ impl Sketch {
                 Shape::Rect { x, y, .. }
                 | Shape::Ngon { x, y, .. }
                 | Shape::Ellipse { x, y, .. }
+                | Shape::Conic { x, y, .. }
                 | Shape::Circle { x, y, .. } => [*x, *y] = pts.next().unwrap(),
                 Shape::Slot { x1, y1, x2, y2, .. } => {
                     [*x1, *y1] = pts.next().unwrap();
