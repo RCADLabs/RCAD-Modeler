@@ -102,7 +102,7 @@ Every screenshot below was made by an agent calling the MCP tools, then rendered
 
 | Area | What's there |
 |------|--------------|
-| **Sketch** | Line (`L`), corner rectangle (`R`), circle (`C`), straight slot, polygon, ellipse. Every size can be typed and is shown on the sketch. Per shape: round (sketch fillet), mirror, copy. A shape inside another is a hole |
+| **Sketch** | Line (`L`), corner rectangle (`R`), circle (`C`), straight slot, polygon, ellipse. Every size can be typed and is shown on the sketch. Per shape: round (sketch fillet), offset, mirror, copy. Centre lines also trim and extend: each end can be cut back to the nearest sketch edge that crosses the line, or grown along the line to the first edge it reaches. A shape inside another is a hole |
 | **Features** | Extruded, revolved, lofted and swept boss and cut. Hole wizard. Fillet and chamfer on straight outside edges (supported fillets are one true cylindrical face; inside corners are not rounded yet). Linear, circular, table, polyline and rectangular fill patterns. Mirror. Shell and draft. Scale and move body. Sheet-metal base flange with bends, a flattened state and a flat-pattern DXF. Structural members with mitred ends and a cut list. Ribs that build a straight thin wall from a drawn line. A material library that drives mass, the BOM and the title block |
 | **Bodies** | Create named solids, copy or move them, split on a plane, combine, intersect, subtract, delete or keep. STEP preserves separate solids |
 | **Configurations** | Named part sizes, equations, linked feature dimensions and suppression. Select a different size for each instance in an assembly |

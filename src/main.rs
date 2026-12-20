@@ -1135,6 +1135,89 @@ fn mapped(shape: &Shape, m: impl Fn([f64; 2]) -> [f64; 2]) -> Shape {
     }
 }
 
+/// Every edge of the other sketch shapes: closed outlines, and centre lines as single edges.
+/// Curves are the polygon that the sketch already draws for them.
+fn sketch_edges(shapes: &[Shape], skip: usize) -> Vec<([f64; 2], [f64; 2])> {
+    let mut edges = vec![];
+    for shape in shapes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != skip)
+        .map(|(_, s)| s)
+    {
+        if let Shape::Construction(a, b) = shape {
+            edges.push((*a, *b));
+        } else {
+            let outline = shape.outline();
+            let n = outline.len();
+            edges.extend((0..n).map(|k| (outline[k], outline[(k + 1) % n])));
+        }
+    }
+    edges
+}
+
+/// Where the line a to b, extended without limit, meets each edge: the parameter t of the
+/// point a + t (b - a), with t = 0 at a and t = 1 at b. Parallel edges never meet it.
+fn line_hits(a: [f64; 2], b: [f64; 2], edges: &[([f64; 2], [f64; 2])]) -> Vec<f64> {
+    let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
+    let d = [b[0] - a[0], b[1] - a[1]];
+    edges
+        .iter()
+        .filter_map(|&(p, q)| {
+            let e = [q[0] - p[0], q[1] - p[1]];
+            let den = cross(d, e);
+            if den.abs() < 1e-12 * d[0].hypot(d[1]) * e[0].hypot(e[1]) {
+                return None;
+            }
+            let w = [p[0] - a[0], p[1] - a[1]];
+            let (t, u) = (cross(w, e) / den, cross(w, d) / den);
+            (-1e-9..=1. + 1e-9).contains(&u).then_some(t)
+        })
+        .collect()
+}
+
+/// Sketch trim of a centre line: the end `at_b` (or the start) is cut back to the nearest
+/// edge that crosses the line. None when nothing crosses it.
+fn trim_line(
+    a: [f64; 2],
+    b: [f64; 2],
+    at_b: bool,
+    edges: &[([f64; 2], [f64; 2])],
+) -> Option<Shape> {
+    let hits = line_hits(a, b, edges)
+        .into_iter()
+        .filter(|t| *t > 1e-6 && *t < 1. - 1e-6);
+    let at = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    if at_b {
+        hits.reduce(f64::max).map(|t| Shape::Construction(a, at(t)))
+    } else {
+        hits.reduce(f64::min).map(|t| Shape::Construction(at(t), b))
+    }
+}
+
+/// Sketch extend of a centre line: the end `at_b` (or the start) grows along the line to the
+/// first edge it reaches. None when it points away from everything.
+fn extend_line(
+    a: [f64; 2],
+    b: [f64; 2],
+    at_b: bool,
+    edges: &[([f64; 2], [f64; 2])],
+) -> Option<Shape> {
+    let hits = line_hits(a, b, edges);
+    let at = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    if at_b {
+        hits.into_iter()
+            .filter(|t| *t > 1. + 1e-6)
+            .reduce(f64::min)
+            .map(|t| Shape::Construction(a, at(t)))
+    } else {
+        hits.into_iter()
+            .filter(|t| *t < -1e-6)
+            .reduce(f64::max)
+            .map(|t| Shape::Construction(at(t), b))
+    }
+}
+
 /// Offset of a circle or a slot: both keep their centre line and change only the radius.
 fn round_offset(shape: &Shape, d: f64) -> Option<Shape> {
     match shape {
@@ -3648,6 +3731,8 @@ impl App {
                 Round,
                 Arcs,
                 Offset,
+                Trim(bool),
+                Extend(bool),
                 MirrorH,
                 MirrorV,
                 Copy,
@@ -3670,6 +3755,18 @@ impl App {
                         ] {
                             if ui.small_button(label).on_hover_text(tip).clicked() {
                                 op = Some((i, what));
+                            }
+                        }
+                        if matches!(shape, Shape::Construction(..)) {
+                            for (label, what, tip) in [
+                                ("Trim A", Op::Trim(false), "Cut the start back to the nearest sketch edge that crosses this line"),
+                                ("Trim B", Op::Trim(true), "Cut the end back to the nearest sketch edge that crosses this line"),
+                                ("Extend A", Op::Extend(false), "Grow the start along the line to the first sketch edge"),
+                                ("Extend B", Op::Extend(true), "Grow the end along the line to the first sketch edge"),
+                            ] {
+                                if ui.small_button(label).on_hover_text(tip).clicked() {
+                                    op = Some((i, what));
+                                }
                             }
                         }
                         ui.end_row();
@@ -3753,6 +3850,25 @@ impl App {
                         }
                     } else {
                         self.status = "Offset works on a circle, slot, rectangle, polygon or arc profile without relations.".into();
+                    }
+                }
+                Some((i, what @ (Op::Trim(_) | Op::Extend(_)))) => {
+                    if let Some(Shape::Construction(a, b)) = edit.f.shapes.get(i).cloned() {
+                        let edges = sketch_edges(&edit.f.shapes, i);
+                        let result = match what {
+                            Op::Trim(at_b) => trim_line(a, b, at_b, &edges),
+                            Op::Extend(at_b) => extend_line(a, b, at_b, &edges),
+                            _ => None,
+                        };
+                        if !edit.f.relations.trim().is_empty() {
+                            self.status = "Clear relations before changing a centre line.".into();
+                        } else if let Some(line) = result {
+                            edit.f.shapes[i] = line;
+                        } else {
+                            self.status = "No sketch edge to trim or extend to.".into();
+                        }
+                    } else {
+                        self.status = "Trim and extend work on centre lines.".into();
                     }
                 }
                 Some((i, Op::MirrorH)) => edit.f.shapes.push(mapped(&edit.f.shapes[i], |p| [-p[0], p[1]])),
@@ -5438,6 +5554,40 @@ mod tests {
         assert_eq!(a.mates.len(), 3);
         a.remove_component(1);
         assert!(a.mates.is_empty());
+    }
+
+    #[test]
+    fn centre_lines_trim_and_extend_to_the_nearest_edge() {
+        let wall = Shape::Rect {
+            x: 4.,
+            y: -5.,
+            w: 2.,
+            h: 10.,
+        };
+        let line = Shape::Construction([0., 0.], [10., 0.]);
+        let shapes = [line, wall];
+        let edges = sketch_edges(&shapes, 0);
+        // Both walls of the rectangle cross the line at x = 4 and x = 6.
+        assert_eq!(
+            trim_line([0., 0.], [10., 0.], false, &edges),
+            Some(Shape::Construction([4., 0.], [10., 0.]))
+        );
+        assert_eq!(
+            trim_line([0., 0.], [10., 0.], true, &edges),
+            Some(Shape::Construction([0., 0.], [6., 0.]))
+        );
+        // A short line stops at the near wall, and the one pointing away finds nothing.
+        assert_eq!(
+            extend_line([0., 0.], [2., 0.], true, &edges),
+            Some(Shape::Construction([0., 0.], [4., 0.]))
+        );
+        assert_eq!(
+            extend_line([8., 0.], [10., 0.], false, &edges),
+            Some(Shape::Construction([6., 0.], [10., 0.]))
+        );
+        assert_eq!(extend_line([8., 0.], [10., 0.], true, &edges), None);
+        // Parallel to the walls and clear of the ends: nothing to meet.
+        assert_eq!(trim_line([0., 8.], [10., 8.], true, &edges), None);
     }
 
     #[test]
