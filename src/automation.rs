@@ -525,7 +525,7 @@ fn feature_properties(adding: bool) -> Value {
         json!({"type":"number","description":"Member: turn the section about the path, degrees."});
     p["scale"] = json!({"type":"number","exclusiveMinimum":0,"description":"variable_pattern: scale applied to every copy of the source."});
     p["path"] = json!({"type":"string","description":"insert_part: an .rcadm part or .stl mesh below a read root. Its bodies are added under the name in target, moved by shift."});
-    p["standard"] = json!({"type":"string","enum":model::METRIC.map(|r| r.0),"description":"Hole: size the hole for an ISO metric screw. Clearance diameter by fit; counterbore for a socket head cap screw; tapped holes get the tap drill and a thread callout."});
+    p["standard"] = json!({"type":"string","enum":model::screw_sizes(),"description":"Hole: size the hole for an ISO metric (M3 to M24) or Unified inch (#4 to 3/4, UNC) screw; the result is always in mm. Clearance diameter by fit; counterbore for a socket head cap screw; tapped holes get the tap drill and a thread callout."});
     p["fit"] = json!({"type":"string","enum":["close","normal","loose"]});
     p["faces"] = json!({"type":"array","items":{},"description":"Flat faces by id from faces_list (\"f2\") or by a point on the face [x,y,z]. Shell: faces to leave open. Draft: faces to tilt about the neutral plane (plane, offset; amount is the angle). move_face and thicken: one face."});
     p["sketch"] = json!({"type":"string","description":"Sketch-driven pattern: the sketch feature whose vertices give the positions."});

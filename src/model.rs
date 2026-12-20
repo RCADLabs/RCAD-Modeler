@@ -5,7 +5,7 @@
 mod bodies;
 mod extras;
 pub use extras::{
-    Cost, METRIC, common_volume, decimated, estimate, hole_standard, stack, thread_note,
+    Cost, common_volume, decimated, estimate, hole_standard, screw_sizes, stack, thread_note,
 };
 mod mold;
 pub use mold::mold;

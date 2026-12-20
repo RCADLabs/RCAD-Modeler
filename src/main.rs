@@ -3523,11 +3523,11 @@ impl App {
                     field(ui, "Vertical", &mut edit.f.p[1]);
                     ui.strong("Size");
                     ui.horizontal(|ui| {
-                        ui.label("ISO metric screw");
+                        ui.label("Screw size");
                         egui::ComboBox::from_id_salt("iso_size").selected_text("Pick a size").show_ui(ui, |ui| {
-                            for row in model::METRIC {
-                                if ui.selectable_label(false, row.0).clicked() {
-                                    let _ = model::hole_standard(&mut edit.f.p, row.0, 1);
+                            for size in model::screw_sizes() {
+                                if ui.selectable_label(false, size).clicked() {
+                                    let _ = model::hole_standard(&mut edit.f.p, size, 1);
                                 }
                             }
                         });

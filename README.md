@@ -117,7 +117,7 @@ Every screenshot below was made by an agent calling the MCP tools, then rendered
 > [!NOTE]
 **Face editing.** Move Face pushes a flat face along its normal; Shell leaves any set of flat faces open with mitred walls; Draft tilts flat faces about a neutral plane; Thicken turns a flat face into a new body; Heal Edges merges coplanar faces. These need a flat-faced body with straight edges.
 
-**Derived parts and utilities.** Insert Part adds the bodies of a saved part, or an STL mesh rebuilt as flat faces, to the part you are working on. The hole wizard sizes holes from an ISO metric table. Costing gives a machined-from-block estimate with a rough carbon and energy figure. The interference check reports the exact shared volume.
+**Derived parts and utilities.** Insert Part adds the bodies of a saved part, or an STL mesh rebuilt as flat faces, to the part you are working on. The hole wizard sizes holes from an ISO metric table (M3 to M24) or a Unified inch table (#4 to 3/4, UNC); inch sizes are converted to millimetres. Costing gives a machined-from-block estimate with a rough carbon and energy figure. The interference check reports the exact shared volume.
 
 **Simulation, CAM and mold.** The Simulation panel runs a linear static brick study (hold one box face, load another). The Manufacturing panel generates 3-axis raster G-code. The Mold panel cuts a shrunk part out of an oversized block and splits the cavity into core and cavity STEP files.
 

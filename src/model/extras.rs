@@ -172,14 +172,52 @@ pub const METRIC: [(&str, f64, f64, [f64; 3], f64); 10] = [
     ("M24", 24., 3., [25., 26., 28.], 40.),
 ];
 
+/// Unified inch sizes (UNC): name, diameter and threads per inch, clearance hole (close,
+/// normal, loose; minimum diameters per ASME B18.2.8) and the usual counterbore diameter
+/// for a socket head cap screw. All lengths in inches.
+pub const INCH: [(&str, f64, f64, [f64; 3], f64); 10] = [
+    ("#4", 0.112, 40., [0.120, 0.128, 0.144], 7. / 32.),
+    ("#6", 0.138, 32., [0.154, 0.170, 0.185], 9. / 32.),
+    ("#8", 0.164, 32., [0.180, 0.196, 0.213], 5. / 16.),
+    ("#10", 0.190, 24., [0.206, 0.221, 0.238], 3. / 8.),
+    ("1/4", 0.25, 20., [0.266, 0.281, 0.297], 7. / 16.),
+    ("5/16", 0.3125, 18., [0.328, 0.344, 0.359], 17. / 32.),
+    ("3/8", 0.375, 16., [0.391, 0.406, 0.422], 5. / 8.),
+    ("1/2", 0.5, 13., [0.531, 0.562, 0.609], 13. / 16.),
+    ("5/8", 0.625, 11., [0.656, 0.688, 0.734], 1.),
+    ("3/4", 0.75, 10., [0.781, 0.812, 0.906], 1.1875),
+];
+
+/// Every screw size the hole wizard knows, metric first.
+pub fn screw_sizes() -> Vec<&'static str> {
+    METRIC
+        .iter()
+        .map(|r| r.0)
+        .chain(INCH.iter().map(|r| r.0))
+        .collect()
+}
+
+/// A table row in millimetres: diameter, pitch, clearance holes, counterbore, threads per inch.
+fn screw(size: &str) -> Option<(f64, f64, [f64; 3], f64, Option<f64>)> {
+    if let Some(r) = METRIC.iter().find(|r| r.0.eq_ignore_ascii_case(size)) {
+        return Some((r.1, r.2, r.3, r.4, None));
+    }
+    let r = INCH.iter().find(|r| r.0 == size)?;
+    Some((
+        r.1 * 25.4,
+        25.4 / r.2,
+        r.3.map(|c| c * 25.4),
+        r.4 * 25.4,
+        Some(r.2),
+    ))
+}
+
 /// Size a hole's parameters (`p[2]` diameter, `p[3]` type, `p[4]` head, `p[5]` depth of
-/// the counterbore) for a metric screw. A tapped hole gets the tap drill, and keeps the
+/// the counterbore) for a metric or inch screw. A tapped hole gets the tap drill, and keeps the
 /// nominal size and pitch in `p[4]`, `p[5]`.
 pub fn hole_standard(p: &mut [f64; 6], size: &str, fit: usize) -> Result<(), String> {
-    let &(_, d, pitch, clear, bore) = METRIC
-        .iter()
-        .find(|r| r.0.eq_ignore_ascii_case(size))
-        .ok_or_else(|| format!("Unknown size {size}; use M3 to M24."))?;
+    let (d, pitch, clear, bore, _) =
+        screw(size).ok_or_else(|| format!("Unknown size {size}; use M3 to M24 or #4 to 3/4."))?;
     match p[3].round() as usize {
         3 => {
             p[2] = d - pitch;
@@ -208,8 +246,13 @@ pub fn thread_note(p: &[f64; 6]) -> Option<String> {
     let standard = METRIC
         .iter()
         .find(|r| r.1 == p[4] && r.2 == p[5] && (r.1 - r.2 - p[2]).abs() < 1e-9);
+    let inch = INCH.iter().find(|r| {
+        let (d, pitch) = (r.1 * 25.4, 25.4 / r.2);
+        d == p[4] && pitch == p[5] && (d - pitch - p[2]).abs() < 1e-9
+    });
     Some(match standard {
         Some(r) => format!("{}x{}", r.0, r.2),
+        None if inch.is_some() => format!("{}-{} UNC", inch.unwrap().0, inch.unwrap().2),
         None => format!("M{}", p[2]),
     })
 }
@@ -428,6 +471,14 @@ mod tests {
             Some("M6")
         );
         assert!(hole_standard(&mut p, "M7", 0).is_err());
+        hole_standard(&mut p, "1/4", 0).unwrap();
+        assert!((p[2] - (0.25 - 0.05) * 25.4).abs() < 1e-9);
+        assert_eq!(thread_note(&p).as_deref(), Some("1/4-20 UNC"));
+        p[3] = 1.;
+        hole_standard(&mut p, "#10", 2).unwrap();
+        assert!((p[2] - 0.238 * 25.4).abs() < 1e-9 && (p[4] - 9.525).abs() < 1e-9);
+        assert!((p[5] - 4.826).abs() < 1e-9);
+        assert_eq!(screw_sizes().len(), 20);
 
         let block = cuboid([0.; 3], [100., 50., 20.]);
         let c = estimate(&block, "Aluminum 6061", 2.7, None, 60., Some(10.), 30., 10).unwrap();
