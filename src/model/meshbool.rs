@@ -795,7 +795,26 @@ pub(super) fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid, String> {
     if trimmed.boundaries().is_empty() {
         return Err("Boolean leaves no solid.".into());
     }
-    Solid::try_new(trimmed.boundaries().clone()).map_err(|e| format!("Invalid curved Boolean: {e}"))
+    let result = Solid::try_new(trimmed.boundaries().clone())
+        .map_err(|e| format!("Invalid curved Boolean: {e}"))?;
+    // truck_shapeops sometimes returns a closed but wrong solid (a cut that adds volume).
+    // Reject anything outside the bounds the inputs allow, so the caller retries.
+    // ponytail: three display tessellations per curved Boolean; cache them if rebuilds get slow.
+    let (va, vb, v) = (
+        solid_mesh(a).volume(),
+        solid_mesh(b).volume(),
+        solid_mesh(&result).volume(),
+    );
+    let slack = va.min(vb).abs() * 0.02 + 1e-6;
+    let (min, max) = match op {
+        Op::Union => (va.max(vb), va + vb),
+        Op::Subtract => (va - vb, va),
+        Op::Intersect => (0., va.min(vb)),
+    };
+    if !(v.is_finite() && v >= min - slack && v <= max + slack) {
+        return Err("Curved Boolean violates input volume bounds.".into());
+    }
+    Ok(result)
 }
 
 // Translate before clipping so a distant model origin doesn't dominate

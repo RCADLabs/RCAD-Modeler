@@ -2335,6 +2335,18 @@ mod tests {
         assert!(errors.iter().all(Option::is_none), "{errors:?}");
     }
 
+    /// The curved kernel used to accept a wrong solid here about one run in eight.
+    #[test]
+    fn countersink_cut_is_repeatable() {
+        let mut sink = top_hole();
+        sink.p[3] = 2.;
+        let first = volume(&[block(), sink.clone()]);
+        for _ in 0..12 {
+            let v = volume(&[block(), sink.clone()]);
+            assert!((v - first).abs() < 1e-6, "{v} {first}");
+        }
+    }
+
     #[test]
     fn holes_drill_from_a_face() {
         let simple = volume(&[block(), top_hole()]);
