@@ -1,6 +1,6 @@
 ; RCAD Modeler installer. Build with: ISCC installer\rcad-modeler.iss  (output: dist\)
 #define AppName "RCAD Modeler"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 #define AppExe "RCAD Modeler.exe"
 
 [Setup]
