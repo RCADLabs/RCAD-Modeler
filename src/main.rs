@@ -1800,7 +1800,7 @@ impl App {
         automation::Model {
             features: self.features.clone(),
             design: self.design.clone(),
-            drawing: self.drawing,
+            drawing: self.drawing.clone(),
             cache: std::mem::take(&mut self.cache),
             errors: self.errors.clone(),
             body: self.body.clone(),
@@ -2569,7 +2569,7 @@ impl App {
             &self.part_name(),
             self.density,
             &self.material,
-            self.drawing,
+            self.drawing.clone(),
         );
         if import::ext(&path) == "pdf" {
             self.status = match std::fs::write(&path, drawing::pdf(&text)) {

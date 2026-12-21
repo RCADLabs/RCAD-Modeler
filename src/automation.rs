@@ -872,6 +872,10 @@ pub fn tools(bridge: bool) -> Vec<Value> {
                 "section":{"type":["object","null"],"properties":{"axis":{"enum":["x","y","z"]},"fraction":{"type":"number","exclusiveMinimum":0,"exclusiveMaximum":1}},"required":["axis","fraction"],"additionalProperties":false},
                 "show_hidden":{"type":"boolean","description":"DXF: include occluded segments on the HIDDEN layer"},
                 "detail":{"type":"boolean","description":"DXF: add an enlarged front view with a marker circle"},
+                "scale":{"type":["number","null"],"minimum":0.01,"maximum":100,"description":"Drawing sheet scale: 2 is 2:1, 0.5 is 1:2. null returns to 1:1."},
+                "views":{"type":"array","maxItems":8,"description":"Extra views in a row under the front view. Each is {view: front|back|left|right|top|bottom} or {direction:[x,y,z] looking toward the part}, with an optional label.","items":{"type":"object","properties":{"view":{"enum":["front","back","left","right","top","bottom"]},"direction":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"label":{"type":"string"}},"additionalProperties":false}},
+                "dimensions":{"type":"array","maxItems":32,"description":"Dimensions between two model points, measured along the named view (FRONT, TOP, RIGHT, ISOMETRIC or an extra view's label). offset is the sheet distance of the dimension line; its sign picks the side.","items":{"type":"object","properties":{"view":{"type":"string"},"from":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"to":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"offset":{"type":"number"}},"required":["view","from","to"],"additionalProperties":false}},
+                "notes":{"type":"array","maxItems":32,"description":"Text on the sheet at x,y mm from the front view's lower left corner.","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"}},"required":["x","y","text"],"additionalProperties":false}},
                 "max_side": side.clone()
             }),
             &["format", "path"],
@@ -2680,10 +2684,19 @@ fn export(m: &mut Model, roots: &Roots, a: &Value) -> Result<Vec<Value>> {
     let format = text_arg(a, "format")?.context("\"format\" is required")?;
     ensure!(
         (matches!(format, "dxf" | "pdf" | "rcadd") && a.get("feature").is_none())
-            || (a.get("section").is_none() && a.get("show_hidden").is_none()),
+            || [
+                "section",
+                "show_hidden",
+                "scale",
+                "views",
+                "dimensions",
+                "notes"
+            ]
+            .iter()
+            .all(|k| a.get(*k).is_none()),
         "drawing settings require DXF or rcadd"
     );
-    let options = m.drawing.update(a).map_err(anyhow::Error::msg)?;
+    let options = m.drawing.clone().update(a).map_err(anyhow::Error::msg)?;
     let ext = match format {
         "rcadd" => "rcadd",
         "flat_dxf" => "dxf",
