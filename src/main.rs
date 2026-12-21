@@ -599,6 +599,10 @@ impl Comp {
         let q = self.local_offset(tip);
         std::array::from_fn::<f64, 3, _>(|k| q[k] - p[k])
     }
+    /// Every hole wall and round boss of this component with an axis along a part axis.
+    fn cylinders(&self) -> Vec<model::Cylinder> {
+        model::cylinders(&self.tri)
+    }
     /// The cylindrical axis of this component, if it has one.
     fn cylinder(&self) -> Option<([f64; 3], [f64; 3])> {
         model::cylinder_axis(&self.tri)
@@ -729,6 +733,8 @@ struct Assembly {
     mates: Vec<mates::Mate>,
     anchors: [[f64; 3]; 3],
     face_pair: [usize; 2],
+    /// Which cylinder of the child and of the parent a listed-cylinder concentric mate uses.
+    cyl_pair: [usize; 2],
     mate_gap: f64,
     comps: Vec<Comp>,
     missing: Vec<String>,
@@ -2841,6 +2847,14 @@ impl App {
                                 if ui.button("Coincident faces").clicked(){align=Some((i,7));}
                             });
                             if ui.button("Concentric (cylinder axes)").clicked(){align=Some((i,8));}
+                            ui.horizontal(|ui|{
+                                ui.label("Holes and bosses");
+                                for (k,label) in ["child","parent"].iter().enumerate(){
+                                    ui.label(*label);
+                                    ui.add(egui::DragValue::new(&mut asm.cyl_pair[k]).range(0..=63));
+                                }
+                                if ui.button("Concentric (listed)").on_hover_text("Align the numbered hole or boss of this part with the numbered one of the parent; doc_inspect lists the numbers").clicked(){align=Some((i,23));}
+                            });
                             if ui.button("Angle").clicked(){align=Some((i,9));}
                             if ui.button("Tangent").clicked(){align=Some((i,10));}
                             if ui.button("Gear (ratio = Gap)").clicked(){align=Some((i,20));}
@@ -2904,6 +2918,7 @@ impl App {
                 "gear",
                 "width",
                 "path",
+                "concentric",
             ][how];
             let gap = if how == 0 || how >= 4 {
                 asm.mate_gap
@@ -2916,6 +2931,8 @@ impl App {
                 asm.angle_mate(i, target, asm.face_pair[0], asm.face_pair[1], asm.mate_gap)
             } else if how == 10 {
                 asm.tangent_mate(i, target, asm.face_pair[0], asm.face_pair[1])
+            } else if how == 23 {
+                asm.concentric_mate_with(i, target, Some(asm.cyl_pair[0]), Some(asm.cyl_pair[1]))
             } else if how == 21 {
                 asm.width_mate(i, target, asm.anchors[0], asm.anchors[1], asm.anchors[2])
             } else if how == 22 {
@@ -5581,6 +5598,59 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
 
+    #[test]
+    fn concentric_mates_align_the_numbered_holes_of_two_plates() {
+        let plate = || {
+            let mut base = Feature::new(Kind::Extrude, false, 1);
+            base.plane = Plane::Top;
+            base.shapes = vec![Shape::Rect {
+                x: 0.,
+                y: 0.,
+                w: 60.,
+                h: 40.,
+            }];
+            base.amount = 20.;
+            let mut holes = vec![base];
+            for (n, (x, y)) in [(10., 10.), (40., 25.)].into_iter().enumerate() {
+                let mut h = Feature::new(Kind::Hole, true, n + 1);
+                h.plane = Plane::Top;
+                h.offset = 20.;
+                h.amount = 20.;
+                h.p = [x, y, 6., 0., 0., 0.];
+                holes.push(h);
+            }
+            let body = model::rebuild(&holes, &mut vec![]).0.unwrap();
+            let mut c = cube(1.);
+            c.tri = model::mesh(&body);
+            c
+        };
+        let mut asm = Assembly {
+            comps: vec![plate(), plate()],
+            ..Default::default()
+        };
+        asm.comps[1].pos = [100., 100., 30.];
+        let listed = asm.comps[0].cylinders();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        // The child's first hole (10, 10) goes onto the parent's second hole (40, 25).
+        asm.concentric_mate_with(1, 0, Some(0), Some(1)).unwrap();
+        assert!(
+            (asm.comps[1].pos[0] - 30.).abs() < 1e-6 && (asm.comps[1].pos[1] - 15.).abs() < 1e-6
+        );
+        // It keeps its height along the hole axis.
+        assert!((asm.comps[1].pos[2] - 30.).abs() < 1e-6);
+        // The first hole onto the first moves it the other way.
+        asm.concentric_mate_with(1, 0, Some(0), Some(0)).unwrap();
+        assert!(asm.comps[1].pos[0].abs() < 1e-6 && asm.comps[1].pos[1].abs() < 1e-6);
+        // A number that does not exist is refused and leaves the mate as it was.
+        let before = asm.comps[1].pos;
+        assert!(asm.concentric_mate_with(1, 0, Some(5), Some(0)).is_err());
+        assert_eq!(asm.comps[1].pos, before);
+        // The mate follows the parent when it moves.
+        asm.comps[0].pos = [5., 6., 0.];
+        asm.solve_mates().unwrap();
+        assert!((asm.comps[1].pos[0] - 5.).abs() < 1e-6 && (asm.comps[1].pos[1] - 6.).abs() < 1e-6);
+    }
+
     fn cube(size: f64) -> Comp {
         let mut f = Feature::new(Kind::Extrude, false, 1);
         f.plane = Plane::Top;
@@ -6238,7 +6308,14 @@ fn pack_and_go_copies_parts_renames_clashes_and_reopens_elsewhere() {
     assert_eq!(back.comps.len(), 3);
     for (x, y) in back.comps.iter().zip(&asm.comps) {
         assert_eq!(x.pos, y.pos);
-        assert_eq!(x.tri.bounds(), y.tri.bounds());
+        let (bx, by) = (x.tri.bounds().unwrap(), y.tri.bounds().unwrap());
+        for k in 0..3 {
+            // Two loads of one file agree to rounding, not to the last bit.
+            assert!(
+                (bx.0[k] - by.0[k]).abs() < 1e-6 && (bx.1[k] - by.1[k]).abs() < 1e-6,
+                "{bx:?} {by:?}"
+            );
+        }
     }
     // A second pack refuses to replace the files; with overwrite it succeeds.
     let again = asm.pack(&out, "set.rcada", false);

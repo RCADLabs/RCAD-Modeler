@@ -90,6 +90,181 @@ pub fn cylinder_axis(tri: &TriMesh) -> Option<([f64; 3], [f64; 3])> {
     Some((axis, point))
 }
 
+/// One cylindrical face group of a part: a hole wall or a round boss.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cylinder {
+    /// Unit axis, sign-normalised so the first non-zero component is positive.
+    pub axis: [f64; 3],
+    /// A point on the axis, in component coordinates.
+    pub point: [f64; 3],
+    pub radius: f64,
+}
+
+/// Every cylinder whose axis runs along a coordinate axis of the part: each hole wall and round
+/// boss is found by itself, unlike `cylinder_axis`, which describes a part that is one
+/// cylinder. The curved faces are grouped by shared vertices and a circle is fitted to each
+/// group; a group is a cylinder only if the circle fits closely and goes most of the way round.
+/// Cylinders at other angles are not found. The list is sorted (axis, radius, position), so
+/// an index names the same cylinder each time.
+pub fn cylinders(tri: &TriMesh) -> Vec<Cylinder> {
+    use std::collections::HashMap;
+    let weld = |p: [f64; 3]| p.map(|x| (x * 1e5).round() as i64);
+    let mut found: Vec<Cylinder> = vec![];
+    for k in 0..3 {
+        let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+        let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
+        let mut verts: Vec<[f64; 3]> = vec![];
+        let mut wall: Vec<[usize; 3]> = vec![];
+        for t in &tri.tris {
+            let [a, b, c] = t.map(|i| tri.points[i]);
+            let n = cross(sub(b, a), sub(c, a));
+            let len = dot(n, n).sqrt();
+            if len < 1e-12 || (n[k] / len).abs() > 0.02 {
+                continue;
+            }
+            wall.push(t.map(|i| {
+                let p = tri.points[i];
+                *ids.entry(weld(p)).or_insert_with(|| {
+                    verts.push(p);
+                    verts.len() - 1
+                })
+            }));
+        }
+        // Union-find over triangles that share a welded vertex.
+        let mut parent: Vec<usize> = (0..verts.len()).collect();
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        for t in &wall {
+            for w in [t[1], t[2]] {
+                let (a, b) = (root(&mut parent, t[0]), root(&mut parent, w));
+                parent[a] = b;
+            }
+        }
+        let mut groups: HashMap<usize, (Vec<usize>, usize)> = HashMap::new();
+        for t in &wall {
+            let r = root(&mut parent, t[0]);
+            let g = groups.entry(r).or_default();
+            g.1 += 1;
+            g.0.extend(t);
+        }
+        for (_, (mut vs, tris)) in groups {
+            vs.sort_unstable();
+            vs.dedup();
+            if tris < 8 || vs.len() < 12 {
+                continue;
+            }
+            // Algebraic circle fit in the plane across the axis.
+            let pts: Vec<[f64; 2]> = vs.iter().map(|&i| [verts[i][u], verts[i][v]]).collect();
+            let n = pts.len() as f64;
+            let (mx, my) = (
+                pts.iter().map(|p| p[0]).sum::<f64>() / n,
+                pts.iter().map(|p| p[1]).sum::<f64>() / n,
+            );
+            let (mut suu, mut suv, mut svv, mut suuu, mut svvv, mut suvv, mut svuu) =
+                (0., 0., 0., 0., 0., 0., 0.);
+            for p in &pts {
+                let (a, b) = (p[0] - mx, p[1] - my);
+                suu += a * a;
+                suv += a * b;
+                svv += b * b;
+                suuu += a * a * a;
+                svvv += b * b * b;
+                suvv += a * b * b;
+                svuu += b * a * a;
+            }
+            let det = suu * svv - suv * suv;
+            if det.abs() < 1e-12 {
+                continue;
+            }
+            let (r1, r2) = ((suuu + suvv) / 2., (svvv + svuu) / 2.);
+            let (cu, cv) = ((r1 * svv - r2 * suv) / det, (r2 * suu - r1 * suv) / det);
+            let radii: Vec<f64> = pts
+                .iter()
+                .map(|p| (p[0] - mx - cu).hypot(p[1] - my - cv))
+                .collect();
+            let radius = radii.iter().sum::<f64>() / n;
+            if radius < 0.4
+                || radii
+                    .iter()
+                    .any(|r| (r - radius).abs() > radius * 0.01 + 0.02)
+            {
+                continue;
+            }
+            // The wall must go all the way round with a vertex every few degrees: a rectangle's four
+            // corners also sit on a circle, but with big gaps between them.
+            let mut angles: Vec<f64> = pts
+                .iter()
+                .map(|p| (p[1] - my - cv).atan2(p[0] - mx - cu))
+                .collect();
+            angles.sort_by(f64::total_cmp);
+            let widest = angles
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .chain([angles[0] + std::f64::consts::TAU - angles[angles.len() - 1]])
+                .fold(0., f64::max);
+            if widest > 0.9 {
+                continue;
+            }
+            // Every facet faces straight out from (or in toward) the axis.
+            let radial = wall.iter().all(|t| {
+                if !t.iter().all(|i| vs.binary_search(i).is_ok()) {
+                    return true;
+                }
+                let [a, b, c] = t.map(|i| verts[i]);
+                let n = cross(sub(b, a), sub(c, a));
+                let (nu, nv) = (n[u], n[v]);
+                let (cx, cy) = (
+                    (a[u] + b[u] + c[u]) / 3. - mx - cu,
+                    (a[v] + b[v] + c[v]) / 3. - my - cv,
+                );
+                let (ln, lc) = (nu.hypot(nv), cx.hypot(cy));
+                ln > 0. && lc > 0. && ((nu * cx + nv * cy) / (ln * lc)).abs() > 0.95
+            });
+            if !radial {
+                continue;
+            }
+            let along = vs.iter().map(|&i| verts[i][k]).sum::<f64>() / vs.len() as f64;
+            let mut point = [0.; 3];
+            (point[k], point[u], point[v]) = (along, mx + cu, my + cv);
+            let mut axis = [0.; 3];
+            axis[k] = 1.;
+            found.push(Cylinder {
+                axis,
+                point,
+                radius,
+            });
+        }
+    }
+    // The same cylinder can come in pieces (a seam, or a hole split by a cross cut): keep one.
+    let key = |c: &Cylinder| {
+        (
+            c.axis.map(|x| x as i64),
+            (c.radius * 1e5).round() as i64,
+            c.point.map(|x| (x * 1e4).round() as i64),
+        )
+    };
+    found.sort_by_key(key);
+    let mut out: Vec<Cylinder> = vec![];
+    for c in found {
+        let same = |d: &Cylinder| {
+            d.axis == c.axis
+                && (d.radius - c.radius).abs() < 1e-4
+                && (0..3)
+                    .filter(|&i| c.axis[i] == 0.)
+                    .all(|i| (d.point[i] - c.point[i]).abs() < 1e-4)
+        };
+        if !out.iter().any(same) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Smallest-magnitude eigenvector of a symmetric 3x3 matrix, by two-sided
 /// Jacobi rotations.
 fn smallest_eigenvector(mut m: [[f64; 3]; 3]) -> [f64; 3] {

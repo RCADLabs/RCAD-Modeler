@@ -831,7 +831,7 @@ pub fn tools(bridge: bool) -> Vec<Value> {
             "assembly_mate",
             "Constrain a component",
             "Seat and center use bounds. Point matches local XYZ datums; distance_x/y/z offsets one world coordinate by gap. limit_x/y/z allows travel within ±gap of the parent datum on one world axis. slot_x/y/z also aligns the other two coordinates. Both require two local points and nonnegative gap. symmetric_x/y/z mirrors the parent datum across the world plane at coordinate gap on that axis (gap may be negative) and aligns the other two coordinates. face makes two opposite planar faces meet (child_face/parent_face, optional gap). concentric aligns two cylindrical axes. angle tilts two faces to a signed angle (in angle). tangent brings two faces touching with opposite normals. gear turns the child opposite to the parent by the ratio in gap (child angle = -gap x parent angle). width centers the child datum on the midpoint of two parent points (child_point, parent_point, parent_point2). path keeps the child datum on the segment between the two parent points. Clear releases all child mates.",
-            json!({"component":{"type":"string"},"parent":{"type":"string"},"mode":{"type":"string","enum":["seat","center","clear","point","distance_x","distance_y","distance_z","limit_x","limit_y","limit_z","slot_x","slot_y","slot_z","symmetric_x","symmetric_y","symmetric_z","gear","width","path","face","concentric","angle","tangent"]},"child_face":{"type":"integer","minimum":0},"parent_face":{"type":"integer","minimum":0},"child_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point2":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"gap":{"type":"number"},"angle":{"type":"number","description":"angle mate: the signed angle in degrees between the two face normals"}}),
+            json!({"component":{"type":"string"},"parent":{"type":"string"},"mode":{"type":"string","enum":["seat","center","clear","point","distance_x","distance_y","distance_z","limit_x","limit_y","limit_z","slot_x","slot_y","slot_z","symmetric_x","symmetric_y","symmetric_z","gear","width","path","face","concentric","angle","tangent"]},"child_face":{"type":"integer","minimum":0},"parent_face":{"type":"integer","minimum":0},"child_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"parent_point2":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"child_cylinder":{"type":"integer","minimum":0,"description":"concentric: use the numbered cylinder from the child's doc_inspect cylinders list (a hole or a boss) instead of the whole part"},"parent_cylinder":{"type":"integer","minimum":0},"gap":{"type":"number"},"angle":{"type":"number","description":"angle mate: the signed angle in degrees between the two face normals"}}),
             &["component", "mode"],
             SET,
         ),
@@ -2329,8 +2329,13 @@ pub fn call(m: &mut Model, roots: &Roots, name: &str, a: &Value) -> Result<Vec<V
                         .map_err(anyhow::Error::msg)?;
                 }
             } else if mode == "concentric" {
-                asm.concentric_mate(child, parent)
-                    .map_err(anyhow::Error::msg)?;
+                asm.concentric_mate_with(
+                    child,
+                    parent,
+                    whole(a, "child_cylinder")?.map(|v| v as usize),
+                    whole(a, "parent_cylinder")?.map(|v| v as usize),
+                )
+                .map_err(anyhow::Error::msg)?;
             } else {
                 asm.mate_points(
                     child,
@@ -2964,6 +2969,7 @@ pub fn inspect(m: &Model) -> Value {
                     "angle": c.angle,
                     "visible": c.visible,
                     "cylinder": c.cylinder().map(|(axis, point)| json!({"axis": axis, "point": point})),
+                    "cylinders": c.cylinders().iter().take(32).enumerate().map(|(n, y)| json!({"id": n, "axis": y.axis, "point": y.point, "radius": y.radius})).collect::<Vec<_>>(),
                     "faces": c.faces().iter().take(16).map(|f|json!({"normal":f.normal,"area":f.area})).collect::<Vec<_>>(),
                 })
             })

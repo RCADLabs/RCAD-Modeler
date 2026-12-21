@@ -234,16 +234,36 @@ impl Assembly {
         done
     }
     pub fn concentric_mate(&mut self, child: usize, parent: usize) -> Result<(), String> {
+        self.concentric_mate_with(child, parent, None, None)
+    }
+    /// Align two cylinder axes. A cylinder is named by its index in `Comp::cylinders`, which
+    /// finds every hole and boss; without one the part's own cylinder is used, which works for a
+    /// part that is a single bar or pin.
+    pub fn concentric_mate_with(
+        &mut self,
+        child: usize,
+        parent: usize,
+        child_cylinder: Option<usize>,
+        parent_cylinder: Option<usize>,
+    ) -> Result<(), String> {
         if child >= self.comps.len() || parent >= self.comps.len() || child == parent {
             return Err("Choose two different components.".into());
         }
         let before = self.comps[child].clone();
-        let (ca, cp) = self.comps[child]
-            .cylinder()
-            .ok_or("The child has no cylindrical face to mate.")?;
-        let (pa, pp) = self.comps[parent]
-            .cylinder()
-            .ok_or("The parent has no cylindrical face to mate.")?;
+        let pick = |c: &Comp, which: Option<usize>, who: &str| match which {
+            None => c
+                .cylinder()
+                .ok_or(format!("The {who} has no cylindrical face to mate.")),
+            Some(i) => {
+                let all = c.cylinders();
+                all.get(i).map(|c| (c.axis, c.point)).ok_or(format!(
+                    "The {who} has {} cylinders; number {i} does not exist.",
+                    all.len()
+                ))
+            }
+        };
+        let (ca, cp) = pick(&self.comps[child], child_cylinder, "child")?;
+        let (pa, pp) = pick(&self.comps[parent], parent_cylinder, "parent")?;
         let (cw, pw) = (
             self.comps[child].local_dir(ca),
             self.comps[parent].local_dir(pa),

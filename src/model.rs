@@ -40,7 +40,7 @@ mod faces;
 mod member;
 mod meshbool;
 pub use curves::{arc_segment, bulge_three, offset_polygon};
-pub use cyl::cylinder_axis;
+pub use cyl::{Cylinder, cylinder_axis, cylinders};
 pub use member::{PROFILES, member_cut_csv, member_cut_list};
 pub const MATERIALS: [(&str, f64); 10] = [
     ("Steel", 7.85),
@@ -2505,6 +2505,46 @@ mod tests {
         hole.p[5] = 5.;
         hole.p[4] = 4.;
         assert!(rebuild(&[block(), hole], &mut vec![]).1[1].is_some());
+    }
+
+    #[test]
+    fn every_hole_and_boss_is_found_as_its_own_cylinder() {
+        let mut through = top_hole();
+        through.amount = 20.;
+        let mut stepped = top_hole();
+        stepped.amount = 20.;
+        stepped.p = [40., 25., 6., 1., 12., 5.];
+        let mut boss = Feature::new(Kind::Extrude, false, 2);
+        boss.plane = Plane::Top;
+        boss.offset = 20.;
+        boss.amount = 8.;
+        boss.shapes = vec![Shape::Circle {
+            x: 30.,
+            y: 20.,
+            r: 5.,
+        }];
+        let (part, errors) = rebuild(&[block(), through, stepped, boss], &mut vec![]);
+        assert!(errors.iter().all(Option::is_none), "{errors:?}");
+        let found = cylinders(&mesh(&part.unwrap()));
+        // Both drills, the boss and the counterbore, in order of radius.
+        let summary: Vec<(i32, i32, i32)> = found
+            .iter()
+            .map(|c| {
+                (
+                    (c.radius * 10.).round() as i32,
+                    c.point[0].round() as i32,
+                    c.point[1].round() as i32,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [(30, 10, 10), (30, 40, 25), (50, 30, 20), (60, 40, 25)],
+            "{found:?}"
+        );
+        assert!(found.iter().all(|c| c.axis == [0., 0., 1.]));
+        // The flat walls of a plain block are not cylinders.
+        assert!(cylinders(&mesh(&rebuild(&[block()], &mut vec![]).0.unwrap())).is_empty());
     }
 
     #[test]

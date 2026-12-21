@@ -157,6 +157,10 @@ Open [slider.rcada](samples/slider.rcada) and move the upper flange along X. Try
 
 Select a component and enter its **Explode step**, the offset in mm where it should sit when fully exploded. Once any step is set, the **Explode** control in the assembly panel becomes a percent of every step, so 0 % is assembled and 100 % is fully exploded. Steps are saved with the assembly (`.rcada`). Agents set them with `assembly_explode` and render with `render_preview` and an `explode` percent. Steps move parts in straight lines, with no animation or auto-explode.
 
+### Mate two holes
+
+A part with several holes can be mated hole to hole. `doc_inspect` lists each part's **cylinders** (every hole wall and round boss, numbered, with its axis, a point on it and its radius), and the mate panel has **Holes and bosses** boxes for the child and parent numbers and a **Concentric (listed)** button. Agents pass `child_cylinder` and `parent_cylinder` to an `assembly_mate` with `mode=concentric`. The child turns and slides so the two axes line up and keeps its height along the axis. Only cylinders whose axis runs along a part axis are found, and a hole must go all the way round to count; slots and angled holes are not listed.
+
 ### Pack and Go
 
 With an assembly open, **File → Pack and Go…** copies the assembly and every part it uses into one folder and writes the assembly there with bare part names, so the folder can be moved or sent as it is. Two different parts that share a file name get a number added. Agents use `pack_and_go` with a path below the write root; nothing is written if a part file is missing, or if a file would be replaced and `overwrite` is not set. Linked drawings are not copied.
