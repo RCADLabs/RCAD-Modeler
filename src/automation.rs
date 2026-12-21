@@ -807,7 +807,7 @@ pub fn tools(bridge: bool) -> Vec<Value> {
         tool(
             "assembly_insert",
             "Insert a component",
-            "Add a part from a read root to the open assembly: an .rcadm part, or a .sldprt or STEP file as reference geometry.",
+            "Add a part from a read root to the open assembly: an .rcadm part, a .rcada assembly (used as one rigid subassembly, its own parts kept in or below its folder), or a .sldprt or STEP file as reference geometry.",
             json!({"path": {"type": "string"},"configuration":{"type":"string"}}),
             &["path"],
             EDIT,
@@ -2227,6 +2227,14 @@ pub fn call(m: &mut Model, roots: &Roots, name: &str, a: &Value) -> Result<Vec<V
                 .as_mut()
                 .context("no assembly is open; call doc_new with type assembly")?;
             let path = roots.read(text_arg(a, "path")?.context("\"path\" is required")?)?;
+            ensure!(
+                m.path
+                    .as_ref()
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .as_ref()
+                    != Some(&path),
+                "an assembly cannot contain itself"
+            );
             let comp = Comp::load_variant(&path, text_arg(a, "configuration")?)
                 .map_err(anyhow::Error::msg)?;
             let name = comp.name.clone();

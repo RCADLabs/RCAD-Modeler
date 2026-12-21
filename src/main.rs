@@ -533,9 +533,70 @@ impl Comp {
     fn load(path: &Path) -> Result<Comp, String> {
         Self::load_variant(path, None)
     }
+    /// A subassembly: an assembly file used as one rigid component. Its parts are placed and
+    /// mated as in that file, and its geometry is merged into one mesh. Its parts must lie in or
+    /// below its own folder, so a read-root check on the file also covers what it pulls in, and
+    /// an assembly cannot contain itself.
+    fn load_assembly(path: &Path) -> Result<Comp, String> {
+        thread_local! {
+            static OPEN: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let real = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        OPEN.with(|open| {
+            let mut open = open.borrow_mut();
+            if open.contains(&real) {
+                return Err("An assembly cannot contain itself.".to_string());
+            }
+            if open.len() >= 6 {
+                return Err("Subassemblies are nested too deeply (6 levels at most).".to_string());
+            }
+            open.push(real.clone());
+            Ok(())
+        })?;
+        let result = (|| {
+            let folder = real
+                .parent()
+                .ok_or("The subassembly has no folder.")?
+                .to_path_buf();
+            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let (asm, _) = Assembly::from_text_checked(&text, path, |p| {
+                std::fs::canonicalize(p).is_ok_and(|c| c.starts_with(&folder))
+            })?;
+            if asm.comps.is_empty() {
+                return Err("The subassembly has no components.".to_string());
+            }
+            // One density that gives the right total mass for the merged mesh.
+            let (mut mass, mut volume) = (0., 0.);
+            for c in asm.comps.iter().filter(|c| c.visible) {
+                let v = c.placed().volume().abs();
+                (mass, volume) = (mass + v * c.density, volume + v);
+            }
+            Ok(Comp {
+                variant: None,
+                density: if volume > 0. { mass / volume } else { 7.85 },
+                path: path.to_path_buf(),
+                name: path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                pos: [0.; 3],
+                axis: 2,
+                angle: 0.,
+                visible: true,
+                frame: None,
+                blast: [0.; 3],
+                tri: asm.merged(0.),
+            })
+        })();
+        OPEN.with(|open| open.borrow_mut().pop());
+        result
+    }
     fn load_variant(path: &Path, variant: Option<&str>) -> Result<Comp, String> {
         let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
         let path = absolute.as_path();
+        if import::ext(path) == "rcada" && variant.is_none() {
+            return Self::load_assembly(path);
+        }
         if variant.is_some() && import::ext(path) != "rcadm" {
             return Err("Configuration selection requires an RCAD part.".into());
         }
@@ -838,64 +899,93 @@ impl Assembly {
     }
     /// Pack and Go: copy every component file into `dir` and write the assembly there as
     /// `assembly`, with each component named by its bare file name so the folder opens anywhere.
-    /// Two different files that share a name get a number added. Nothing is written if any
-    /// file is missing or would be replaced without `overwrite`. Returns the files written.
+    /// A subassembly is written the same way, with its own parts copied beside it. Two different
+    /// files that share a name get a number added. Nothing is written if any file is missing or
+    /// would be replaced without `overwrite`. Returns the files written.
     fn pack(&self, dir: &Path, assembly: &str, overwrite: bool) -> Result<Vec<PathBuf>, String> {
-        let mut names: std::collections::HashMap<PathBuf, String> = Default::default();
+        type Names = std::collections::HashMap<PathBuf, String>;
+        /// Give every file under `asm`, subassemblies included, a name that is free in `dir`.
+        fn plan(
+            asm: &Assembly,
+            names: &mut Names,
+            taken: &mut std::collections::HashSet<String>,
+            subs: &mut Vec<(PathBuf, Assembly)>,
+        ) -> Result<(), String> {
+            for c in &asm.comps {
+                if names.contains_key(&c.path) {
+                    continue;
+                }
+                if !c.path.is_file() {
+                    return Err(format!("{} is not a file.", c.path.display()));
+                }
+                let file = c.path.file_name().ok_or("A component has no file name.")?;
+                let (stem, ext) = (
+                    Path::new(file)
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    Path::new(file)
+                        .extension()
+                        .map(|e| format!(".{}", e.to_string_lossy())),
+                );
+                let ext = ext.unwrap_or_default();
+                let mut name = format!("{stem}{ext}");
+                let mut n = 1;
+                while !taken.insert(name.to_lowercase()) {
+                    n += 1;
+                    name = format!("{stem}_{n}{ext}");
+                }
+                names.insert(c.path.clone(), name);
+                if import::ext(&c.path) == "rcada" {
+                    let text = std::fs::read_to_string(&c.path).map_err(|e| e.to_string())?;
+                    let (sub, _) = Assembly::from_text(&text, &c.path)?;
+                    plan(&sub, names, taken, subs)?;
+                    subs.push((c.path.clone(), sub));
+                }
+            }
+            Ok(())
+        }
+        let mut names = Names::default();
         let mut taken = std::collections::HashSet::from([assembly.to_lowercase()]);
-        for c in &self.comps {
-            if names.contains_key(&c.path) {
-                continue;
-            }
-            if !c.path.is_file() {
-                return Err(format!("{} is not a file.", c.path.display()));
-            }
-            let file = c.path.file_name().ok_or("A component has no file name.")?;
-            let (stem, ext) = (
-                Path::new(file)
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                Path::new(file)
-                    .extension()
-                    .map(|e| format!(".{}", e.to_string_lossy())),
-            );
-            let ext = ext.unwrap_or_default();
-            let mut name = format!("{stem}{ext}");
-            let mut n = 1;
-            while !taken.insert(name.to_lowercase()) {
-                n += 1;
-                name = format!("{stem}_{n}{ext}");
-            }
-            names.insert(c.path.clone(), name);
-        }
-        let mut targets: Vec<(PathBuf, PathBuf)> = vec![];
-        for (from, name) in &names {
-            targets.push((from.clone(), dir.join(name)));
-        }
-        targets.sort();
-        for (from, to) in &targets {
-            if to.exists()
-                && !overwrite
-                && std::fs::canonicalize(from).ok() != std::fs::canonicalize(to).ok()
-            {
+        let mut subs = vec![];
+        plan(self, &mut names, &mut taken, &mut subs)?;
+        let sources: Vec<(PathBuf, PathBuf)> = {
+            let mut v: Vec<_> = names
+                .iter()
+                .filter(|(from, _)| import::ext(from) != "rcada")
+                .map(|(from, name)| (from.clone(), dir.join(name)))
+                .collect();
+            v.sort();
+            v
+        };
+        let mut outputs: Vec<PathBuf> = sources.iter().map(|(_, to)| to.clone()).collect();
+        outputs.extend(subs.iter().map(|(from, _)| dir.join(&names[from])));
+        let target = dir.join(assembly);
+        outputs.push(target.clone());
+        let same =
+            |a: &Path, b: &Path| std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok();
+        for to in &outputs {
+            let is_copy = sources.iter().any(|(from, t)| t == to && same(from, t));
+            if to.exists() && !overwrite && !is_copy {
                 return Err(format!("{} already exists.", to.display()));
             }
         }
-        let target = dir.join(assembly);
-        if target.exists() && !overwrite {
-            return Err(format!("{} already exists.", target.display()));
-        }
         let mut written = vec![];
-        for (from, to) in targets {
-            if std::fs::canonicalize(&from).ok() != std::fs::canonicalize(&to).ok() {
-                std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        for (from, to) in &sources {
+            if !same(from, to) {
+                std::fs::copy(from, to).map_err(|e| format!("{}: {e}", to.display()))?;
             }
+            written.push(to.clone());
+        }
+        for (from, sub) in &subs {
+            let to = dir.join(&names[from]);
+            std::fs::write(&to, sub.to_text_with(&|c| names[&c.path].clone()))
+                .map_err(|e| format!("{}: {e}", to.display()))?;
             written.push(to);
         }
-        let text = self.to_text_with(&|c| names[&c.path].clone());
-        std::fs::write(&target, text).map_err(|e| format!("{}: {e}", target.display()))?;
+        std::fs::write(&target, self.to_text_with(&|c| names[&c.path].clone()))
+            .map_err(|e| format!("{}: {e}", target.display()))?;
         written.push(target);
         Ok(written)
     }
@@ -2600,14 +2690,22 @@ impl App {
     fn insert_component(&mut self) {
         let Some(paths) = rfd::FileDialog::new()
             .add_filter(
-                "RCAD, SOLIDWORKS or STEP part",
-                &["rcadm", "sldprt", "step", "stp"],
+                "RCAD part or assembly, SOLIDWORKS or STEP part",
+                &["rcadm", "rcada", "sldprt", "step", "stp"],
             )
             .pick_files()
         else {
             return;
         };
         for path in paths {
+            let this = self
+                .path
+                .as_ref()
+                .and_then(|p| std::fs::canonicalize(p).ok());
+            if this.is_some() && this == std::fs::canonicalize(&path).ok() {
+                self.status = "An assembly cannot contain itself.".into();
+                continue;
+            }
             match Comp::load(&path) {
                 Ok(comp) => {
                     if let Some(asm) = &mut self.assembly {
@@ -5649,6 +5747,127 @@ mod tests {
         asm.comps[0].pos = [5., 6., 0.];
         asm.solve_mates().unwrap();
         assert!((asm.comps[1].pos[0] - 5.).abs() < 1e-6 && (asm.comps[1].pos[1] - 6.).abs() < 1e-6);
+    }
+
+    fn close_bounds(x: &TriMesh, y: &TriMesh) -> bool {
+        let (bx, by) = (x.bounds().unwrap(), y.bounds().unwrap());
+        (0..3).all(|k| (bx.0[k] - by.0[k]).abs() < 1e-6 && (bx.1[k] - by.1[k]).abs() < 1e-6)
+    }
+
+    /// A folder holding two parts and a subassembly made of both.
+    fn subassembly_folder() -> (tempfile::TempDir, Assembly) {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["bracket", "flange"] {
+            std::fs::copy(
+                format!("samples/{name}.rcadm"),
+                dir.path().join(format!("{name}.rcadm")),
+            )
+            .unwrap();
+        }
+        let mut sub = Assembly::default();
+        for name in ["bracket", "flange"] {
+            sub.comps
+                .push(Comp::load(&dir.path().join(format!("{name}.rcadm"))).unwrap());
+        }
+        sub.comps[1].pos = [0., 0., 40.];
+        std::fs::write(
+            dir.path().join("sub.rcada"),
+            sub.to_text_with(&|c| c.path.file_name().unwrap().to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        (dir, sub)
+    }
+
+    #[test]
+    fn a_subassembly_is_one_rigid_component_with_the_mass_of_its_parts() {
+        let (dir, sub) = subassembly_folder();
+        let mut comp = Comp::load(&dir.path().join("sub.rcada")).unwrap();
+        assert_eq!(comp.name, "sub");
+        assert!(close_bounds(&comp.tri, &sub.merged(0.)));
+        // Moving the subassembly moves all of it.
+        comp.pos = [100., 0., 0.];
+        let (lo, hi) = (
+            sub.merged(0.).bounds().unwrap(),
+            comp.placed().bounds().unwrap(),
+        );
+        assert!((hi.0[0] - lo.0[0] - 100.).abs() < 1e-6 && (hi.1[2] - lo.1[2]).abs() < 1e-6);
+        // Volume times density is the sum over the parts.
+        let parts: f64 = sub
+            .comps
+            .iter()
+            .map(|c| c.tri.volume().abs() * c.density)
+            .sum();
+        assert!((comp.tri.volume().abs() * comp.density - parts).abs() < parts * 1e-6);
+        // It nests: an assembly of the subassembly loads as a component of a third.
+        let mut mid = Assembly::default();
+        mid.comps.push(comp.clone());
+        std::fs::write(
+            dir.path().join("mid.rcada"),
+            mid.to_text_with(&|c| c.path.file_name().unwrap().to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        let outer = Comp::load(&dir.path().join("mid.rcada")).unwrap();
+        assert!(outer.tri.bounds().is_some() && outer.tri.volume().abs() > 0.);
+    }
+
+    #[test]
+    fn an_assembly_cannot_contain_itself_or_reach_outside_its_folder() {
+        let (dir, _) = subassembly_folder();
+        let row = |name: &str| format!("RCADASSEMBLY 1\nC\t{name}\t0\t0\t0\t2\t0\t1\n");
+        std::fs::write(dir.path().join("loop.rcada"), row("loop.rcada")).unwrap();
+        let error = Comp::load(&dir.path().join("loop.rcada")).err().unwrap();
+        assert!(error.contains("contain itself"), "{error}");
+        // Two assemblies that contain each other.
+        std::fs::write(dir.path().join("a.rcada"), row("b.rcada")).unwrap();
+        std::fs::write(dir.path().join("b.rcada"), row("a.rcada")).unwrap();
+        let error = Comp::load(&dir.path().join("a.rcada")).err().unwrap();
+        assert!(error.contains("contain itself"), "{error}");
+        // A part outside the subassembly's folder is refused.
+        let inner = dir.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::write(inner.join("escape.rcada"), row("../bracket.rcadm")).unwrap();
+        let error = Comp::load(&inner.join("escape.rcada")).err().unwrap();
+        assert!(error.contains("outside"), "{error}");
+        // A subassembly with nothing in it is refused too.
+        std::fs::write(dir.path().join("empty.rcada"), "RCADASSEMBLY 1\n").unwrap();
+        assert!(Comp::load(&dir.path().join("empty.rcada")).is_err());
+    }
+
+    #[test]
+    fn pack_and_go_carries_a_subassembly_and_its_parts() {
+        let (dir, _) = subassembly_folder();
+        let mut top = Assembly::default();
+        top.comps
+            .push(Comp::load(&dir.path().join("sub.rcada")).unwrap());
+        top.comps
+            .push(Comp::load(&dir.path().join("bracket.rcadm")).unwrap());
+        top.comps[1].pos = [80., 0., 0.];
+        let out = dir.path().join("pack");
+        std::fs::create_dir(&out).unwrap();
+        let files = top.pack(&out, "top.rcada", false).unwrap();
+        let names: std::collections::BTreeSet<_> = files
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names.into_iter().collect::<Vec<_>>(),
+            ["bracket.rcadm", "flange.rcadm", "sub.rcada", "top.rcada"]
+        );
+        for file in ["sub.rcada", "top.rcada"] {
+            let text = std::fs::read_to_string(out.join(file)).unwrap();
+            assert!(
+                !text.contains(dir.path().to_str().unwrap()),
+                "{file}: {text}"
+            );
+        }
+        // The packed folder opens on its own.
+        let text = std::fs::read_to_string(out.join("top.rcada")).unwrap();
+        let back = Assembly::from_text(&text, &out.join("top.rcada"))
+            .unwrap()
+            .0;
+        assert!(close_bounds(&back.merged(0.), &top.merged(0.)));
+        // The packed subassembly opens by itself, too.
+        assert!(Comp::load(&out.join("sub.rcada")).is_ok());
     }
 
     fn cube(size: f64) -> Comp {

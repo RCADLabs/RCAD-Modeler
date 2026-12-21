@@ -157,6 +157,10 @@ Open [slider.rcada](samples/slider.rcada) and move the upper flange along X. Try
 
 Select a component and enter its **Explode step**, the offset in mm where it should sit when fully exploded. Once any step is set, the **Explode** control in the assembly panel becomes a percent of every step, so 0 % is assembled and 100 % is fully exploded. Steps are saved with the assembly (`.rcada`). Agents set them with `assembly_explode` and render with `render_preview` and an `explode` percent. Steps move parts in straight lines, with no animation or auto-explode.
 
+### Use an assembly as a part
+
+**Insert Components** also takes an assembly file (`.rcada`). It comes in as one rigid component: its parts sit where that file places them, with its mates solved, and the whole thing moves, turns, mates and shows up in the bill of materials as a single line with the combined mass. Reopen the outer assembly after changing the inner file to see the change. Subassemblies nest up to six deep. An assembly cannot contain itself, and the parts of a subassembly must be in or below its own folder. Pack and Go carries a subassembly and its parts along. A subassembly is rigid: you cannot mate to a single part inside it or edit its parts in place, and its exploded-view steps are ignored.
+
 ### Mate two holes
 
 A part with several holes can be mated hole to hole. `doc_inspect` lists each part's **cylinders** (every hole wall and round boss, numbered, with its axis, a point on it and its radius), and the mate panel has **Holes and bosses** boxes for the child and parent numbers and a **Concentric (listed)** button. Agents pass `child_cylinder` and `parent_cylinder` to an `assembly_mate` with `mode=concentric`. The child turns and slides so the two axes line up and keeps its height along the axis. Only cylinders whose axis runs along a part axis are found, and a hole must go all the way round to count; slots and angled holes are not listed.
