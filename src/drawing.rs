@@ -13,9 +13,28 @@ pub struct ExtraView {
     pub dir: [f64; 3],
 }
 
-/// A dimension between two model points, drawn in one view of the sheet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// Distance from `from` to `to`.
+    Linear,
+    /// `from` is the centre, `to` a point on the circle.
+    Radius,
+    /// Same points as Radius, drawn through the centre and reading twice the distance.
+    Diameter,
+    /// The angle at `vertex` between the rays toward `from` and `to`.
+    Angle,
+}
+impl Kind {
+    fn name(self) -> &'static str {
+        ["linear", "radius", "diameter", "angle"][self as usize]
+    }
+}
+
+/// A dimension drawn in one view of the sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dimension {
+    pub kind: Kind,
+    pub vertex: Option<[f64; 3]>,
     /// FRONT, TOP, RIGHT, ISOMETRIC or the label of an extra view.
     pub view: String,
     pub from: [f64; 3],
@@ -92,17 +111,25 @@ impl Options {
                 .map(|e| json!({"direction": e.dir, "label": e.label}))
                 .collect();
         }
-        if !self.dimensions.is_empty() {
+        // Window edits can leave a dimension on a view that was removed, or a blank note;
+        // those are not saved, so a saved sheet always reads back.
+        let known = |d: &&Dimension| {
+            ["FRONT", "TOP", "RIGHT", "ISOMETRIC"].contains(&d.view.as_str())
+                || self.views.iter().any(|e| e.label == d.view)
+        };
+        if self.dimensions.iter().any(|d| known(&d)) {
             v["dimensions"] = self
                 .dimensions
                 .iter()
-                .map(|d| json!({"view": d.view, "from": d.from, "to": d.to, "offset": d.offset}))
+                .filter(known)
+                .map(|d| json!({"type": d.kind.name(), "view": d.view, "from": d.from, "to": d.to, "vertex": d.vertex, "offset": d.offset}))
                 .collect();
         }
-        if !self.notes.is_empty() {
+        if self.notes.iter().any(|n| !n.text.trim().is_empty()) {
             v["notes"] = self
                 .notes
                 .iter()
+                .filter(|n| !n.text.trim().is_empty())
                 .map(|n| json!({"x": n.at[0], "y": n.at[1], "text": n.text}))
                 .collect();
         }
@@ -202,7 +229,22 @@ impl Options {
                                 .ok_or("offset must be a number.")?,
                         ),
                     };
+                    let kind = match d.get("type").map(|k| k.as_str()) {
+                        None | Some(Some("linear")) => Kind::Linear,
+                        Some(Some("radius")) => Kind::Radius,
+                        Some(Some("diameter")) => Kind::Diameter,
+                        Some(Some("angle")) => Kind::Angle,
+                        _ => return Err("type must be linear, radius, diameter or angle.".into()),
+                    };
+                    let vertex = match (kind, d.get("vertex")) {
+                        (Kind::Angle, Some(v)) if !v.is_null() => Some(point3(v, "vertex")?),
+                        (Kind::Angle, _) => return Err("An angle needs a vertex.".into()),
+                        (_, None | Some(Value::Null)) => None,
+                        _ => return Err("Only an angle takes a vertex.".into()),
+                    };
                     Ok(Dimension {
+                        kind,
+                        vertex,
                         view,
                         from: point3(&d["from"], "from")?,
                         to: point3(&d["to"], "to")?,
@@ -671,22 +713,110 @@ pub fn dxf(tri: &TriMesh, name: &str, density: f64, material: &str, options: Opt
             ]
         };
         let (a, b) = (on_sheet(d.from), on_sheet(d.to));
-        let delta = [
-            d.to[0] - d.from[0],
-            d.to[1] - d.from[1],
-            d.to[2] - d.from[2],
-        ];
-        let measured = dot(delta, *right).hypot(dot(delta, *up));
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let length = dx.hypot(dy);
-        if length < 1e-6 {
-            continue;
-        }
-        let side = d.offset.unwrap_or(far);
-        let off = [-dy / length * side, dx / length * side];
-        dimension(&mut sheet, h, a, b, off, &trim(measured));
-        for q in [a, b] {
-            extent = [extent[0].max(q[0] + off[0]), extent[1].max(q[1] + off[1])];
+        let mut reach = |q: [f64; 2]| extent = [extent[0].max(q[0]), extent[1].max(q[1])];
+        match d.kind {
+            Kind::Linear => {
+                let delta = [
+                    d.to[0] - d.from[0],
+                    d.to[1] - d.from[1],
+                    d.to[2] - d.from[2],
+                ];
+                let measured = dot(delta, *right).hypot(dot(delta, *up));
+                if length < 1e-6 {
+                    continue;
+                }
+                let side = d.offset.unwrap_or(far);
+                let off = [-dy / length * side, dx / length * side];
+                dimension(&mut sheet, h, a, b, off, &trim(measured));
+                for q in [a, b] {
+                    reach([q[0] + off[0], q[1] + off[1]]);
+                }
+            }
+            Kind::Radius | Kind::Diameter => {
+                // a is the centre, b a point on the circle.
+                if length < 1e-6 {
+                    continue;
+                }
+                let (value, tag) = if d.kind == Kind::Radius {
+                    (length / f, "R ")
+                } else {
+                    (2. * length / f, "DIA ")
+                };
+                let start = if d.kind == Kind::Radius {
+                    a
+                } else {
+                    [a[0] - dx, a[1] - dy]
+                };
+                sheet.line("DIMENSIONS", 3, start, b);
+                // A short tail past the circle carries the text.
+                let tail = [b[0] + dx / length * h * 2., b[1] + dy / length * h * 2.];
+                sheet.line("DIMENSIONS", 3, b, tail);
+                sheet.text(
+                    "DIMENSIONS",
+                    3,
+                    [tail[0], tail[1] + h * 0.3],
+                    h,
+                    &format!("{tag}{}", trim(value)),
+                );
+                reach(tail);
+                reach([tail[0] + h * 0.7 * 8., tail[1] + h]);
+            }
+            Kind::Angle => {
+                let v = on_sheet(d.vertex.unwrap());
+                let (u, w) = ([a[0] - v[0], a[1] - v[1]], [b[0] - v[0], b[1] - v[1]]);
+                let (lu, lw) = (u[0].hypot(u[1]), w[0].hypot(w[1]));
+                if lu < 1e-6 || lw < 1e-6 {
+                    continue;
+                }
+                let (a0, a1) = (u[1].atan2(u[0]), w[1].atan2(w[0]));
+                let mut sweep = a1 - a0;
+                while sweep > std::f64::consts::PI {
+                    sweep -= std::f64::consts::TAU;
+                }
+                while sweep < -std::f64::consts::PI {
+                    sweep += std::f64::consts::TAU;
+                }
+                if sweep.abs() < 1e-6 {
+                    continue;
+                }
+                let r = d.offset.map_or(lu.min(lw) * 0.6, f64::abs).max(h);
+                sheet.line(
+                    "DIMENSIONS",
+                    3,
+                    v,
+                    [v[0] + u[0] / lu * r * 1.2, v[1] + u[1] / lu * r * 1.2],
+                );
+                sheet.line(
+                    "DIMENSIONS",
+                    3,
+                    v,
+                    [v[0] + w[0] / lw * r * 1.2, v[1] + w[1] / lw * r * 1.2],
+                );
+                let at = |t: f64| {
+                    let g = a0 + sweep * t;
+                    [v[0] + r * g.cos(), v[1] + r * g.sin()]
+                };
+                for i in 0..16 {
+                    sheet.line(
+                        "DIMENSIONS",
+                        3,
+                        at(i as f64 / 16.),
+                        at((i + 1) as f64 / 16.),
+                    );
+                }
+                let m = at(0.5);
+                sheet.text(
+                    "DIMENSIONS",
+                    3,
+                    [m[0] + h * 0.3, m[1] + h * 0.3],
+                    h,
+                    &format!("{} DEG", trim(sweep.abs().to_degrees())),
+                );
+                reach([v[0] + r * 1.2, v[1] + r * 1.2]);
+                reach([m[0] + h * 6., m[1] + h]);
+            }
         }
     }
     for n in &options.notes {
@@ -1423,5 +1553,87 @@ mod tests {
     }
     fn options_scale(o: &super::Options) -> f64 {
         o.scale
+    }
+
+    #[test]
+    fn radius_diameter_and_angle_dimensions_read_the_true_values() {
+        let plain = super::dxf(&block(), "b", 7.85, "Steel", Default::default());
+        for scale in [1, 2] {
+            let options = parse(serde_json::json!({"scale": scale, "dimensions": [
+                {"type": "radius", "view": "front", "from": [30, 0, 10], "to": [40, 0, 10]},
+                {"type": "diameter", "view": "front", "from": [30, 0, 10], "to": [30, 0, 17]},
+                {"type": "angle", "view": "front", "vertex": [0, 0, 0], "from": [10, 0, 0], "to": [10, 0, 10]},
+                {"type": "angle", "view": "top", "vertex": [0, 0, 0], "from": [10, 0, 0], "to": [-10, 0, 0], "offset": 8}
+            ]}));
+            let sheet = super::dxf(&block(), "b", 7.85, "Steel", options);
+            let texts = texts_on(&sheet, "DIMENSIONS");
+            for want in ["R 10", "DIA 14", "45 DEG", "180 DEG"] {
+                assert!(
+                    texts.contains(&want.to_string()),
+                    "{want} in {texts:?} at scale {scale}"
+                );
+            }
+            // The 45 degree arc: 16 segments and two rays; the diameter line runs through its centre.
+            assert!(
+                lines_on(&sheet, "DIMENSIONS").len()
+                    >= lines_on(&plain, "DIMENSIONS").len() + 2 + 2 + 18 + 18
+            );
+        }
+    }
+
+    #[test]
+    fn dimension_types_are_checked_and_survive_a_save() {
+        let options = parse(serde_json::json!({"dimensions": [
+            {"type": "angle", "view": "front", "vertex": [0, 0, 0], "from": [1, 0, 0], "to": [0, 0, 1]},
+            {"type": "radius", "view": "top", "from": [0, 0, 0], "to": [5, 0, 0]}
+        ]}));
+        assert_eq!(
+            super::Options::default().update(&options.json()).unwrap(),
+            options
+        );
+        let bad = |json: serde_json::Value| super::Options::default().update(&json).is_err();
+        let dim = |extra: serde_json::Value| {
+            let mut d = serde_json::json!({"view": "front", "from": [0, 0, 0], "to": [1, 0, 0]});
+            for (k, v) in extra.as_object().unwrap() {
+                d[k] = v.clone();
+            }
+            serde_json::json!({"dimensions": [d]})
+        };
+        assert!(bad(dim(serde_json::json!({"type": "angle"}))));
+        assert!(bad(dim(serde_json::json!({"type": "chord"}))));
+        assert!(bad(dim(
+            serde_json::json!({"type": "radius", "vertex": [0, 0, 0]})
+        )));
+        assert!(!bad(dim(
+            serde_json::json!({"type": "angle", "vertex": [0, 0, 0]})
+        )));
+        // Points that coincide are skipped rather than drawing garbage.
+        let same = parse(serde_json::json!({"dimensions": [
+            {"type": "radius", "view": "front", "from": [1, 1, 1], "to": [1, 1, 1]},
+            {"type": "angle", "view": "front", "vertex": [0, 0, 0], "from": [1, 0, 0], "to": [2, 0, 0]}
+        ]}));
+        let plain = super::dxf(&block(), "b", 7.85, "Steel", Default::default());
+        let sheet = super::dxf(&block(), "b", 7.85, "Steel", same);
+        assert_eq!(
+            lines_on(&sheet, "DIMENSIONS").len(),
+            lines_on(&plain, "DIMENSIONS").len()
+        );
+    }
+
+    #[test]
+    fn a_saved_sheet_drops_what_could_not_be_read_back() {
+        let mut options = parse(serde_json::json!({
+            "views": [{"view": "back"}],
+            "dimensions": [{"view": "back", "from": [0, 0, 0], "to": [1, 0, 0]}, {"view": "front", "from": [0, 0, 0], "to": [2, 0, 0]}],
+            "notes": [{"x": 0, "y": 0, "text": "KEEP"}]
+        }));
+        options.views.clear();
+        options.notes.push(super::Note {
+            at: [1., 1.],
+            text: "  ".into(),
+        });
+        let read = super::Options::default().update(&options.json()).unwrap();
+        assert_eq!((read.dimensions.len(), read.notes.len()), (1, 1));
+        assert_eq!(read.dimensions[0].view, "FRONT");
     }
 }

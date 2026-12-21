@@ -2499,6 +2499,8 @@ impl App {
                 if ui.add(egui::Slider::new(&mut percent,0.1..=99.9).suffix("%")).changed(){*t=percent/100.;}
             }
             ui.separator();
+            drawing_sheet_editor(ui,&mut self.drawing);
+            ui.separator();
             if ui.button("Export sheet-metal flat pattern…").clicked(){
                 ui.close();
                 self.status=match self.export_flat(){Ok(Some(path))=>format!("Flat pattern saved to {}.",path.display()),Ok(None)=>self.status.clone(),Err(e)=>e};
@@ -6567,4 +6569,185 @@ fn native_reference_round_trip() {
         )
         .is_err()
     );
+}
+
+/// Scale, extra views, dimensions and notes of the drawing sheet.
+fn drawing_sheet_editor(ui: &mut egui::Ui, o: &mut drawing::Options) {
+    use drawing::{Dimension, ExtraView, Kind, Note};
+    ui.horizontal(|ui| {
+        ui.label("Scale");
+        let mut s = if o.scale > 0. { o.scale } else { 1. };
+        if ui
+            .add(
+                egui::DragValue::new(&mut s)
+                    .range(0.01..=100.)
+                    .speed(0.05)
+                    .custom_formatter(|v, _| {
+                        if v >= 1. {
+                            format!("{}:1", v)
+                        } else {
+                            format!("1:{}", (1. / v * 100.).round() / 100.)
+                        }
+                    }),
+            )
+            .changed()
+        {
+            o.scale = if (s - 1.).abs() < 1e-9 { 0. } else { s };
+        }
+        ui.weak("2:1 = 2, 1:2 = 0.5");
+    });
+    ui.label("Extra views below the front view");
+    ui.horizontal_wrapped(|ui| {
+        for (name, dir) in [
+            ("BACK", [0., 1., 0.]),
+            ("LEFT", [-1., 0., 0.]),
+            ("RIGHT", [1., 0., 0.]),
+            ("BOTTOM", [0., 0., -1.]),
+        ] {
+            let at = o.views.iter().position(|v| v.label == name);
+            if ui.selectable_label(at.is_some(), name).clicked() {
+                match at {
+                    Some(i) => {
+                        o.views.remove(i);
+                    }
+                    None if o.views.len() < 8 => o.views.push(ExtraView {
+                        label: name.into(),
+                        dir,
+                    }),
+                    None => {}
+                }
+            }
+        }
+    });
+    let views: Vec<String> = ["FRONT", "TOP", "RIGHT", "ISOMETRIC"]
+        .iter()
+        .map(|s| s.to_string())
+        .chain(o.views.iter().map(|v| v.label.clone()))
+        .collect();
+    ui.collapsing(format!("Dimensions ({})", o.dimensions.len()), |ui| {
+        let mut remove = None;
+        for (i, d) in o.dimensions.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("kind")
+                        .selected_text(match d.kind {
+                            Kind::Linear => "Linear",
+                            Kind::Radius => "Radius",
+                            Kind::Diameter => "Diameter",
+                            Kind::Angle => "Angle",
+                        })
+                        .width(80.)
+                        .show_ui(ui, |ui| {
+                            for (k, n) in [
+                                (Kind::Linear, "Linear"),
+                                (Kind::Radius, "Radius"),
+                                (Kind::Diameter, "Diameter"),
+                                (Kind::Angle, "Angle"),
+                            ] {
+                                ui.selectable_value(&mut d.kind, k, n);
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("view")
+                        .selected_text(d.view.clone())
+                        .width(90.)
+                        .show_ui(ui, |ui| {
+                            for v in &views {
+                                ui.selectable_value(&mut d.view, v.clone(), v);
+                            }
+                        });
+                    if ui.small_button("Delete").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                if d.kind == Kind::Angle && d.vertex.is_none() {
+                    d.vertex = Some([0.; 3]);
+                }
+                if d.kind != Kind::Angle {
+                    d.vertex = None;
+                }
+                let (a, b, c) = match d.kind {
+                    Kind::Linear => ("From", "To", ""),
+                    Kind::Radius | Kind::Diameter => ("Centre", "On circle", ""),
+                    Kind::Angle => ("Vertex", "Ray 1", "Ray 2"),
+                };
+                let _ = c;
+                let point = |ui: &mut egui::Ui, label: &str, p: &mut [f64; 3]| {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        for v in p.iter_mut() {
+                            ui.add(egui::DragValue::new(v).speed(0.5));
+                        }
+                    });
+                };
+                if d.kind == Kind::Angle {
+                    point(ui, a, d.vertex.as_mut().unwrap());
+                    point(ui, b, &mut d.from);
+                    point(ui, c, &mut d.to);
+                } else {
+                    point(ui, a, &mut d.from);
+                    point(ui, b, &mut d.to);
+                }
+                ui.horizontal(|ui| {
+                    let mut own = d.offset.is_some();
+                    if ui
+                        .checkbox(
+                            &mut own,
+                            if d.kind == Kind::Angle {
+                                "Arc radius"
+                            } else {
+                                "Line offset"
+                            },
+                        )
+                        .changed()
+                    {
+                        d.offset = own.then_some(10.);
+                    }
+                    if let Some(x) = &mut d.offset {
+                        ui.add(egui::DragValue::new(x).speed(0.5));
+                    }
+                });
+                ui.separator();
+            });
+        }
+        if let Some(i) = remove {
+            o.dimensions.remove(i);
+        }
+        if o.dimensions.len() < 32 && ui.button("Add dimension").clicked() {
+            o.dimensions.push(Dimension {
+                kind: Kind::Linear,
+                vertex: None,
+                view: "FRONT".into(),
+                from: [0.; 3],
+                to: [10., 0., 0.],
+                offset: None,
+            });
+        }
+    });
+    ui.collapsing(format!("Notes ({})", o.notes.len()), |ui| {
+        let mut remove = None;
+        for (i, n) in o.notes.iter_mut().enumerate() {
+            ui.push_id(("note", i), |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut n.at[0]).speed(0.5).prefix("x "));
+                    ui.add(egui::DragValue::new(&mut n.at[1]).speed(0.5).prefix("y "));
+                    ui.add(egui::TextEdit::singleline(&mut n.text).desired_width(140.));
+                    if n.text.len() > 120 {
+                        n.text.truncate(120);
+                    }
+                    if ui.small_button("Delete").clicked() {
+                        remove = Some(i);
+                    }
+                })
+            });
+        }
+        if let Some(i) = remove {
+            o.notes.remove(i);
+        }
+        if o.notes.len() < 32 && ui.button("Add note").clicked() {
+            o.notes.push(Note {
+                at: [0., -20.],
+                text: "NOTE".into(),
+            });
+        }
+    });
 }
