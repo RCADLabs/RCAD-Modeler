@@ -161,7 +161,7 @@ Select a component and enter its **Explode step**, the offset in mm where it sho
 
 Under **Drawing options** a sheet takes a scale (2 is 2:1, 0.5 is 1:2), extra views (back, left, right, bottom, laid out in a row under the front view), your own dimensions and free text notes. Dimensions can be linear, radius, diameter or angular, each placed between model points and measured along a named view. The border grows to hold everything and the title block shows the scale. The settings are saved in the `.rcadd` link; a dimension on a view you later remove, or a blank note, is not saved.
 
-The same settings are available through the `doc_export` tool: `scale`, `views`, `dimensions` (with `type` of `linear`, `radius`, `diameter` or `angle`) and `notes`. Radius and diameter take the centre in `from` and a point on the circle in `to`; an angle takes `vertex` and a point on each ray in `from` and `to`. Dimensions are typed in as model coordinates; you cannot yet click points on a view.
+The same settings are available through the `doc_export` tool: `scale`, `views`, `dimensions` (with `type` of `linear`, `radius`, `diameter` or `angle`) and `notes`. Radius and diameter take the centre in `from` and a point on the circle in `to`; an angle takes `vertex` and a point on each ray in `from` and `to`. To place them by clicking, choose **Drawing options > Dimension on the sheet**, pick a type, and click corners or circle centres on any view. A circle centre can be picked in the view that looks straight along its hole or boss, for holes that run along a part axis. The same list under Drawing options still lets you type coordinates and set the line offset.
 
 ### Use an assembly as a part
 

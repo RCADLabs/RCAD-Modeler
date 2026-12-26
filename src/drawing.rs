@@ -13,9 +13,10 @@ pub struct ExtraView {
     pub dir: [f64; 3],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub enum Kind {
     /// Distance from `from` to `to`.
+    #[default]
     Linear,
     /// `from` is the centre, `to` a point on the circle.
     Radius,
@@ -545,9 +546,146 @@ fn split_edge(mut hidden: Vec<(f64, f64)>, mut emit: impl FnMut(f64, f64, bool))
 }
 /// Third-angle layout with optional hidden segments on a separate layer.
 pub fn dxf(tri: &TriMesh, name: &str, density: f64, material: &str, options: Options) -> String {
+    build(tri, name, density, material, options).0
+}
+
+/// Right, up, corner, scale and sheet position of one view.
+type Frame = (String, [f64; 3], [f64; 3], [f64; 2], f64, [f64; 2]);
+
+/// A place on a view that a dimension can be picked from.
+pub struct Snap {
+    pub view: String,
+    pub at: [f64; 2],
+    pub model: [f64; 3],
+}
+
+/// The sheet as screen-drawable lines and labels, plus everything that can be clicked.
+#[derive(Default)]
+pub struct Preview {
+    pub lines: Vec<(String, [f64; 4])>,
+    pub texts: Vec<([f64; 2], f64, String)>,
+    pub snaps: Vec<Snap>,
+}
+
+pub fn preview(
+    tri: &TriMesh,
+    name: &str,
+    density: f64,
+    material: &str,
+    options: Options,
+) -> Preview {
+    let (text, frames) = build(tri, name, density, material, options);
+    let mut out = Preview::default();
+    let rows: Vec<&str> = text.lines().collect();
+    let (mut kind, mut layer, mut n, mut label) = ("", "", [0f64; 5], "");
+    // A trailing group 0 flushes the last entity.
+    for pair in rows.chunks_exact(2).chain([&["0", "EOF"][..]]) {
+        match pair[0] {
+            "0" => {
+                match kind {
+                    "LINE" => out
+                        .lines
+                        .push((layer.to_string(), [n[0], n[1], n[2], n[3]])),
+                    "TEXT" => out.texts.push(([n[0], n[1]], n[4], label.to_string())),
+                    _ => {}
+                }
+                (kind, n) = (pair[1], [0.; 5]);
+            }
+            "8" => layer = pair[1],
+            "1" => label = pair[1],
+            code => {
+                if let Some(i) = ["10", "20", "11", "21", "40"]
+                    .iter()
+                    .position(|c| *c == code)
+                {
+                    n[i] = pair[1].parse().unwrap_or(0.);
+                }
+            }
+        }
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cylinders = crate::model::cylinders(tri);
+    for (view, right, up, corner, f, at) in &frames {
+        if view.starts_with("DETAIL") {
+            continue;
+        }
+        let dir = [
+            right[1] * up[2] - right[2] * up[1],
+            right[2] * up[0] - right[0] * up[2],
+            right[0] * up[1] - right[1] * up[0],
+        ];
+        // Corners of the drawn edges, and the centres of circles seen face on.
+        let points = tri.feature_edges(Some(dir)).into_iter().flatten().chain(
+            cylinders
+                .iter()
+                .filter(|c| dot(c.axis, dir).abs() > 0.999 * dot(dir, dir).sqrt())
+                .map(|c| c.point),
+        );
+        out.snaps.extend(points.map(|p| Snap {
+            view: view.clone(),
+            at: [
+                (dot(p, *right) - corner[0]) * f + at[0],
+                (dot(p, *up) - corner[1]) * f + at[1],
+            ],
+            model: p,
+        }));
+    }
+    out
+}
+
+/// Collects clicked points until they make a dimension of the chosen kind.
+#[derive(Default)]
+pub struct Picker {
+    pub kind: Kind,
+    pub view: String,
+    pub points: Vec<[f64; 3]>,
+}
+impl Picker {
+    pub fn prompt(&self) -> &'static str {
+        match (self.kind, self.points.len()) {
+            (Kind::Linear, 0) => "Click the first point",
+            (Kind::Linear, _) => "Click the second point",
+            (Kind::Radius | Kind::Diameter, 0) => "Click the circle's centre",
+            (Kind::Radius | Kind::Diameter, _) => "Click a point on the circle",
+            (Kind::Angle, 0) => "Click the vertex",
+            (Kind::Angle, 1) => "Click a point on the first side",
+            (Kind::Angle, _) => "Click a point on the second side",
+        }
+    }
+    /// A click on another view starts again there.
+    pub fn click(&mut self, snap: &Snap) -> Option<Dimension> {
+        if snap.view != self.view {
+            self.points.clear();
+            self.view = snap.view.clone();
+        }
+        self.points.push(snap.model);
+        let need = if self.kind == Kind::Angle { 3 } else { 2 };
+        if self.points.len() < need {
+            return None;
+        }
+        let p = std::mem::take(&mut self.points);
+        // Extra views are dimensioned by their whole label.
+        Some(Dimension {
+            kind: self.kind,
+            vertex: (need == 3).then(|| p[0]),
+            view: self.view.clone(),
+            from: p[need - 2],
+            to: p[need - 1],
+            offset: None,
+        })
+    }
+}
+
+fn build(
+    tri: &TriMesh,
+    name: &str,
+    density: f64,
+    material: &str,
+    options: Options,
+) -> (String, Vec<Frame>) {
     let show_hidden = options.hidden;
     let Some((lo, hi)) = tri.bounds() else {
-        return String::new();
+        return (String::new(), vec![]);
     };
     let size: [f64; 3] = std::array::from_fn(|i| hi[i] - lo[i]);
     let sc = if options.scale > 0. {
@@ -633,7 +771,7 @@ pub fn dxf(tri: &TriMesh, name: &str, density: f64, material: &str, options: Opt
     let mut sheet = Sheet(String::from("0\nSECTION\n2\nENTITIES\n"));
     let mut extent = [0f64, 0.];
     // Right, up, corner, scale and sheet position of each view, for the dimensions.
-    let mut frames: Vec<(String, [f64; 3], [f64; 3], [f64; 2], f64, [f64; 2])> = vec![];
+    let mut frames: Vec<Frame> = vec![];
     for (dir, right, up, at, label, scale) in views {
         let edges = tri.feature_edges(Some(dir));
         let flat = |p: [f64; 3]| [dot(p, right), dot(p, up)];
@@ -910,7 +1048,7 @@ pub fn dxf(tri: &TriMesh, name: &str, density: f64, material: &str, options: Opt
             line,
         );
     }
-    sheet.0 + "0\nENDSEC\n0\nEOF\n"
+    (sheet.0 + "0\nENDSEC\n0\nEOF\n", frames)
 }
 
 /// A dimension line between two sheet points, pushed out by `off`, with its extension lines.
@@ -1635,5 +1773,54 @@ mod tests {
         let read = super::Options::default().update(&options.json()).unwrap();
         assert_eq!((read.dimensions.len(), read.notes.len()), (1, 1));
         assert_eq!(read.dimensions[0].view, "FRONT");
+    }
+
+    #[test]
+    fn clicking_preview_points_makes_dimensions_that_read_true() {
+        for scale in [1, 2] {
+            let mut options =
+                parse(serde_json::json!({"scale": scale, "views": [{"view": "back"}]}));
+            let view = super::preview(&block(), "b", 7.85, "Steel", options.clone());
+            assert!(view.lines.len() > 20 && view.texts.iter().any(|t| t.2 == "FRONT"));
+            let snap = |name: &str, x: f64, z: f64| {
+                view.snaps
+                    .iter()
+                    .find(|s| s.view == name && s.model[0] == x && s.model[2] == z)
+                    .unwrap()
+            };
+            let mut picker = super::Picker::default();
+            // A click on another view starts over.
+            assert!(picker.click(snap("BACK", 0., 0.)).is_none());
+            assert!(picker.click(snap("FRONT", 0., 0.)).is_none());
+            options
+                .dimensions
+                .push(picker.click(snap("FRONT", 60., 0.)).unwrap());
+            picker.kind = super::Kind::Angle;
+            for p in [(0., 0.), (60., 0.)] {
+                assert!(picker.click(snap("BACK", p.0, p.1)).is_none());
+            }
+            options
+                .dimensions
+                .push(picker.click(snap("BACK", 0., 20.)).unwrap());
+            let sheet = super::dxf(&block(), "b", 7.85, "Steel", options.clone());
+            let texts = texts_on(&sheet, "DIMENSIONS");
+            assert!(
+                texts.contains(&"60".to_string()) && texts.contains(&"90 DEG".to_string()),
+                "{texts:?}"
+            );
+            // Every snap sits on a drawn line of the sheet.
+            let drawn = lines_on(&sheet, "VISIBLE");
+            let at = snap("FRONT", 60., 20.).at;
+            assert!(
+                drawn
+                    .iter()
+                    .any(|l| (l[0] - at[0]).hypot(l[1] - at[1]) < 1e-3
+                        || (l[2] - at[0]).hypot(l[3] - at[1]) < 1e-3)
+            );
+            assert_eq!(
+                super::Options::default().update(&options.json()).unwrap(),
+                options
+            );
+        }
     }
 }

@@ -218,6 +218,14 @@ impl Default for CamCfg {
         }
     }
 }
+#[derive(Default)]
+struct SheetWindow {
+    open: bool,
+    key: u64,
+    preview: drawing::Preview,
+    picker: drawing::Picker,
+}
+
 struct App {
     rs: Option<RenderState>,
     canvas: Option<Canvas>,
@@ -246,6 +254,7 @@ struct App {
     density: f64,
     material: String,
     drawing: drawing::Options,
+    dim_window: SheetWindow,
     cursor_uv: Option<[f64; 2]>,
     status: String,
     title: String,
@@ -1684,7 +1693,7 @@ impl App {
             render_background:automation::Background::Dark,
             style: MeshStyle::ShadedEdges,
             grid: 1.,
-            density: 7.85,material:"Steel".into(),drawing:Default::default(),
+            density: 7.85,material:"Steel".into(),drawing:Default::default(),dim_window:Default::default(),
             cursor_uv: None,
             status: "Pick a feature on the Features tab to start: sketch a closed profile, then confirm.".into(),
             title: String::new(),
@@ -2499,6 +2508,10 @@ impl App {
                 if ui.add(egui::Slider::new(&mut percent,0.1..=99.9).suffix("%")).changed(){*t=percent/100.;}
             }
             ui.separator();
+            if ui.button("Dimension on the sheet…").clicked() {
+                ui.close();
+                self.dim_window.open = true;
+            }
             drawing_sheet_editor(ui,&mut self.drawing);
             ui.separator();
             if ui.button("Export sheet-metal flat pattern…").clicked(){
@@ -2549,6 +2562,132 @@ impl App {
         std::fs::write(&path, model::flat_dxf(&flat, &f.name)).map_err(|e| e.to_string())?;
         Ok(Some(path))
     }
+    /// The sheet as it will export; clicking corners and centres adds dimensions.
+    fn sheet_window(&mut self, ctx: &egui::Context) {
+        if !self.dim_window.open {
+            return;
+        }
+        if self.tri.tris.is_empty() {
+            self.dim_window.open = false;
+            self.status = "There is no body yet. Add a feature first.".into();
+            return;
+        }
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.drawing.json().to_string().hash(&mut h);
+            self.part_name().hash(&mut h);
+            self.material.hash(&mut h);
+            self.density.to_bits().hash(&mut h);
+            for p in &self.tri.points {
+                p.map(f64::to_bits).hash(&mut h);
+            }
+            self.tri.tris.hash(&mut h);
+            h.finish()
+        };
+        if self.dim_window.key != key {
+            self.dim_window.key = key;
+            self.dim_window.preview = drawing::preview(
+                &self.tri,
+                &self.part_name(),
+                self.density,
+                &self.material,
+                self.drawing.clone(),
+            );
+        }
+        let mut open = true;
+        egui::Window::new("Drawing sheet")
+            .open(&mut open)
+            .default_size([760., 560.])
+            .show(ctx, |ui| {
+                use drawing::Kind;
+                ui.horizontal(|ui| {
+                    for (kind, name) in [
+                        (Kind::Linear, "Linear"),
+                        (Kind::Radius, "Radius"),
+                        (Kind::Diameter, "Diameter"),
+                        (Kind::Angle, "Angle"),
+                    ] {
+                        if ui
+                            .selectable_value(&mut self.dim_window.picker.kind, kind, name)
+                            .clicked()
+                        {
+                            self.dim_window.picker.points.clear();
+                        }
+                    }
+                    if ui.button("Remove last dimension").clicked() {
+                        self.drawing.dimensions.pop();
+                    }
+                });
+                let full = self.drawing.dimensions.len() >= 32;
+                ui.label(if full {
+                    "A sheet holds at most 32 dimensions."
+                } else {
+                    self.dim_window.picker.prompt()
+                });
+                let size = ui.available_size().max(egui::vec2(300., 200.));
+                let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                let preview = &self.dim_window.preview;
+                let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+                for (_, l) in &preview.lines {
+                    for (x, y) in [(l[0], l[1]), (l[2], l[3])] {
+                        lo = [lo[0].min(x), lo[1].min(y)];
+                        hi = [hi[0].max(x), hi[1].max(y)];
+                    }
+                }
+                let scale = (rect.width() as f64 / (hi[0] - lo[0]).max(1.))
+                    .min(rect.height() as f64 / (hi[1] - lo[1]).max(1.));
+                let screen = |x: f64, y: f64| {
+                    egui::pos2(
+                        rect.left() + ((x - lo[0]) * scale) as f32,
+                        rect.bottom() - ((y - lo[1]) * scale) as f32,
+                    )
+                };
+                let painter = ui.painter_at(rect);
+                let ink = ui.visuals().text_color();
+                for (layer, l) in &preview.lines {
+                    let color = match layer.as_str() {
+                        "DIMENSIONS" => egui::Color32::from_rgb(60, 170, 90),
+                        "HIDDEN" | "HATCH" => ink.gamma_multiply(0.4),
+                        _ => ink,
+                    };
+                    painter.line_segment([screen(l[0], l[1]), screen(l[2], l[3])], (1., color));
+                }
+                for (at, height, text) in &preview.texts {
+                    painter.text(
+                        screen(at[0], at[1]),
+                        egui::Align2::LEFT_BOTTOM,
+                        text,
+                        egui::FontId::proportional((height * scale).clamp(7., 28.) as f32),
+                        ink,
+                    );
+                }
+                // The snap point under the pointer, within 8 pixels.
+                let near = response.hover_pos().filter(|_| !full).and_then(|pointer| {
+                    preview
+                        .snaps
+                        .iter()
+                        .map(|s| (screen(s.at[0], s.at[1]).distance(pointer), s))
+                        .filter(|(d, _)| *d < 8.)
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, s)| s)
+                });
+                if let Some(snap) = near {
+                    let at = screen(snap.at[0], snap.at[1]);
+                    painter.circle_stroke(at, 5., (1.5, egui::Color32::ORANGE));
+                    if response.clicked()
+                        && let Some(d) = self.dim_window.picker.click(snap)
+                    {
+                        self.drawing.dimensions.push(d);
+                    }
+                }
+            });
+        if !open {
+            self.dim_window.open = false;
+            self.dim_window.picker.points.clear();
+        }
+    }
+
     fn make_drawing(&mut self) {
         if let Err(e) = self.ready() {
             self.status = e;
@@ -5358,6 +5497,7 @@ impl eframe::App for App {
                 }
             });
 
+        self.sheet_window(&ctx);
         if self.mass_open {
             let mut open = true;
             egui::Window::new("Mass Properties").open(&mut open).resizable(false).show(&ctx, |ui| {
