@@ -669,7 +669,7 @@ impl Comp {
         let q = self.local_offset(tip);
         std::array::from_fn::<f64, 3, _>(|k| q[k] - p[k])
     }
-    /// Every hole wall and round boss of this component with an axis along a part axis.
+    /// Every hole wall and round boss of this component at any angle.
     fn cylinders(&self) -> Vec<model::Cylinder> {
         model::cylinders(&self.tri)
     }
@@ -5889,6 +5889,80 @@ mod tests {
         asm.comps[0].pos = [5., 6., 0.];
         asm.solve_mates().unwrap();
         assert!((asm.comps[1].pos[0] - 5.).abs() < 1e-6 && (asm.comps[1].pos[1] - 6.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn concentric_mates_find_and_align_angled_holes() {
+        // A plate with two holes, then the same mesh tilted so no hole runs along a part axis.
+        let mut base = Feature::new(Kind::Extrude, false, 1);
+        base.plane = Plane::Top;
+        base.shapes = vec![Shape::Rect {
+            x: 0.,
+            y: 0.,
+            w: 60.,
+            h: 40.,
+        }];
+        base.amount = 20.;
+        let mut features = vec![base];
+        for (n, (x, y)) in [(10., 10.), (40., 25.)].into_iter().enumerate() {
+            let mut h = Feature::new(Kind::Hole, true, n + 1);
+            h.plane = Plane::Top;
+            h.offset = 20.;
+            h.amount = 20.;
+            h.p = [x, y, 6., 0., 0., 0.];
+            features.push(h);
+        }
+        let body = model::rebuild(&features, &mut vec![]).0.unwrap();
+        let mut plate = cube(1.);
+        plate.tri = model::mesh(&body);
+        let (s, c) = 0.5f64.sin_cos();
+        // Turn about X, then about Y.
+        let turn = |p: [f64; 3]| {
+            let q = [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]];
+            [c * q[0] + s * q[2], q[1], -s * q[0] + c * q[2]]
+        };
+        let mut tilted = plate.clone();
+        for p in &mut tilted.tri.points {
+            *p = turn(*p);
+        }
+        let found = tilted.cylinders();
+        assert_eq!(found.len(), 2, "{found:?}");
+        let want = turn([0., 0., 1.]);
+        for h in &found {
+            let along: f64 = (0..3).map(|k| h.axis[k] * want[k]).sum();
+            assert!(
+                along.abs() > 0.9999 && (h.radius - 3.).abs() < 0.05,
+                "{h:?}"
+            );
+        }
+        // Each listed point lies on the tilted line of one of the holes.
+        for (x, y) in [(10., 10.), (40., 25.)] {
+            let base = turn([x, y, 0.]);
+            assert!(found.iter().any(|h| {
+                let d: [f64; 3] = std::array::from_fn(|k| h.point[k] - base[k]);
+                let along: f64 = (0..3).map(|k| d[k] * want[k]).sum();
+                (0..3)
+                    .map(|k| (d[k] - want[k] * along).powi(2))
+                    .sum::<f64>()
+                    < 1e-4
+            }));
+        }
+        let mut asm = Assembly {
+            comps: vec![tilted, plate],
+            ..Default::default()
+        };
+        asm.comps[1].pos = [100., 100., 30.];
+        asm.concentric_mate_with(1, 0, Some(0), Some(1)).unwrap();
+        let (child, parent) = (&asm.comps[1], &asm.comps[0]);
+        let (ch, ph) = (&child.cylinders()[0], &parent.cylinders()[1]);
+        let (cd, pd) = (child.local_dir(ch.axis), parent.local_dir(ph.axis));
+        let along: f64 = (0..3).map(|k| cd[k] * pd[k]).sum();
+        assert!(along.abs() > 0.9999, "{cd:?} {pd:?}");
+        let (co, po) = (child.local_offset(ch.point), parent.local_offset(ph.point));
+        let d: [f64; 3] = std::array::from_fn(|k| child.pos[k] + co[k] - parent.pos[k] - po[k]);
+        let t: f64 = (0..3).map(|k| d[k] * pd[k]).sum();
+        let gap: f64 = (0..3).map(|k| (d[k] - pd[k] * t).powi(2)).sum();
+        assert!(gap < 1e-6, "{gap}");
     }
 
     fn close_bounds(x: &TriMesh, y: &TriMesh) -> bool {

@@ -161,7 +161,7 @@ Select a component and enter its **Explode step**, the offset in mm where it sho
 
 Under **Drawing options** a sheet takes a scale (2 is 2:1, 0.5 is 1:2), extra views (back, left, right, bottom, laid out in a row under the front view), your own dimensions and free text notes. Dimensions can be linear, radius, diameter or angular, each placed between model points and measured along a named view. The border grows to hold everything and the title block shows the scale. The settings are saved in the `.rcadd` link; a dimension on a view you later remove, or a blank note, is not saved.
 
-The same settings are available through the `doc_export` tool: `scale`, `views`, `dimensions` (with `type` of `linear`, `radius`, `diameter` or `angle`) and `notes`. Radius and diameter take the centre in `from` and a point on the circle in `to`; an angle takes `vertex` and a point on each ray in `from` and `to`. To place them by clicking, choose **Drawing options > Dimension on the sheet**, pick a type, and click corners or circle centres on any view. A circle centre can be picked in the view that looks straight along its hole or boss, for holes that run along a part axis. The same list under Drawing options still lets you type coordinates and set the line offset.
+The same settings are available through the `doc_export` tool: `scale`, `views`, `dimensions` (with `type` of `linear`, `radius`, `diameter` or `angle`) and `notes`. Radius and diameter take the centre in `from` and a point on the circle in `to`; an angle takes `vertex` and a point on each ray in `from` and `to`. To place them by clicking, choose **Drawing options > Dimension on the sheet**, pick a type, and click corners or circle centres on any view. A circle centre can be picked in the view that looks straight along its hole or boss (an angled hole needs an extra view looking down it, which you add through `doc_export` with a `direction`). The same list under Drawing options still lets you type coordinates and set the line offset.
 
 ### Use an assembly as a part
 
@@ -169,7 +169,7 @@ The same settings are available through the `doc_export` tool: `scale`, `views`,
 
 ### Mate two holes
 
-A part with several holes can be mated hole to hole. `doc_inspect` lists each part's **cylinders** (every hole wall and round boss, numbered, with its axis, a point on it and its radius), and the mate panel has **Holes and bosses** boxes for the child and parent numbers and a **Concentric (listed)** button. Agents pass `child_cylinder` and `parent_cylinder` to an `assembly_mate` with `mode=concentric`. The child turns and slides so the two axes line up and keeps its height along the axis. Only cylinders whose axis runs along a part axis are found, and a hole must go all the way round to count; slots and angled holes are not listed.
+A part with several holes can be mated hole to hole. `doc_inspect` lists each part's **cylinders** (every hole wall and round boss, numbered, with its axis, a point on it and its radius), and the mate panel has **Holes and bosses** boxes for the child and parent numbers and a **Concentric (listed)** button. Agents pass `child_cylinder` and `parent_cylinder` to an `assembly_mate` with `mode=concentric`. The child turns and slides so the two axes line up and keeps its height along the axis. Holes and bosses at any angle are found; on a tilted one the axis can be off by a few hundredths of a degree. A hole must go all the way round to count; slots and angled holes are not listed.
 
 ### Pack and Go
 

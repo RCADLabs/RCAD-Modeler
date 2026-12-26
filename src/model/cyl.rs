@@ -100,18 +100,27 @@ pub struct Cylinder {
     pub radius: f64,
 }
 
-/// Every cylinder whose axis runs along a coordinate axis of the part: each hole wall and round
-/// boss is found by itself, unlike `cylinder_axis`, which describes a part that is one
-/// cylinder. The curved faces are grouped by shared vertices and a circle is fitted to each
-/// group; a group is a cylinder only if the circle fits closely and goes most of the way round.
-/// Cylinders at other angles are not found. The list is sorted (axis, radius, position), so
-/// an index names the same cylinder each time.
+/// Every cylinder of the part: each hole wall and round boss is found by itself, unlike
+/// `cylinder_axis`, which describes a part that is one cylinder. Along each candidate axis the
+/// curved faces are grouped by shared vertices and a circle is fitted to each group; a group is a
+/// cylinder only if the circle fits closely and goes most of the way round. The list is sorted
+/// (axis, radius, position), so an index names the same cylinder each time.
 pub fn cylinders(tri: &TriMesh) -> Vec<Cylinder> {
     use std::collections::HashMap;
     let weld = |p: [f64; 3]| p.map(|x| (x * 1e5).round() as i64);
     let mut found: Vec<Cylinder> = vec![];
-    for k in 0..3 {
-        let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+    let coordinate = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    for axis in coordinate.into_iter().chain(angled_axes(tri)) {
+        // Two directions square to the axis; for a part axis these are the other two.
+        let k = (0..3)
+            .max_by(|&i, &j| axis[i].abs().total_cmp(&axis[j].abs()))
+            .unwrap();
+        let mut u = [0.; 3];
+        u[(k + 1) % 3] = 1.;
+        let lean = dot(u, axis);
+        let u = std::array::from_fn::<f64, 3, _>(|i| u[i] - axis[i] * lean);
+        let u = u.map(|x| x / dot(u, u).sqrt());
+        let v = cross(axis, u);
         let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
         let mut verts: Vec<[f64; 3]> = vec![];
         let mut wall: Vec<[usize; 3]> = vec![];
@@ -119,7 +128,7 @@ pub fn cylinders(tri: &TriMesh) -> Vec<Cylinder> {
             let [a, b, c] = t.map(|i| tri.points[i]);
             let n = cross(sub(b, a), sub(c, a));
             let len = dot(n, n).sqrt();
-            if len < 1e-12 || (n[k] / len).abs() > 0.02 {
+            if len < 1e-12 || (dot(n, axis) / len).abs() > 0.02 {
                 continue;
             }
             wall.push(t.map(|i| {
@@ -159,7 +168,10 @@ pub fn cylinders(tri: &TriMesh) -> Vec<Cylinder> {
                 continue;
             }
             // Algebraic circle fit in the plane across the axis.
-            let pts: Vec<[f64; 2]> = vs.iter().map(|&i| [verts[i][u], verts[i][v]]).collect();
+            let pts: Vec<[f64; 2]> = vs
+                .iter()
+                .map(|&i| [dot(verts[i], u), dot(verts[i], v)])
+                .collect();
             let n = pts.len() as f64;
             let (mx, my) = (
                 pts.iter().map(|p| p[0]).sum::<f64>() / n,
@@ -217,10 +229,10 @@ pub fn cylinders(tri: &TriMesh) -> Vec<Cylinder> {
                 }
                 let [a, b, c] = t.map(|i| verts[i]);
                 let n = cross(sub(b, a), sub(c, a));
-                let (nu, nv) = (n[u], n[v]);
+                let (nu, nv) = (dot(n, u), dot(n, v));
                 let (cx, cy) = (
-                    (a[u] + b[u] + c[u]) / 3. - mx - cu,
-                    (a[v] + b[v] + c[v]) / 3. - my - cv,
+                    (dot(a, u) + dot(b, u) + dot(c, u)) / 3. - mx - cu,
+                    (dot(a, v) + dot(b, v) + dot(c, v)) / 3. - my - cv,
                 );
                 let (ln, lc) = (nu.hypot(nv), cx.hypot(cy));
                 ln > 0. && lc > 0. && ((nu * cx + nv * cy) / (ln * lc)).abs() > 0.95
@@ -228,11 +240,9 @@ pub fn cylinders(tri: &TriMesh) -> Vec<Cylinder> {
             if !radial {
                 continue;
             }
-            let along = vs.iter().map(|&i| verts[i][k]).sum::<f64>() / vs.len() as f64;
-            let mut point = [0.; 3];
-            (point[k], point[u], point[v]) = (along, mx + cu, my + cv);
-            let mut axis = [0.; 3];
-            axis[k] = 1.;
+            let along = vs.iter().map(|&i| dot(verts[i], axis)).sum::<f64>() / vs.len() as f64;
+            let point =
+                std::array::from_fn(|i| axis[i] * along + u[i] * (mx + cu) + v[i] * (my + cv));
             found.push(Cylinder {
                 axis,
                 point,
@@ -243,7 +253,7 @@ pub fn cylinders(tri: &TriMesh) -> Vec<Cylinder> {
     // The same cylinder can come in pieces (a seam, or a hole split by a cross cut): keep one.
     let key = |c: &Cylinder| {
         (
-            c.axis.map(|x| x as i64),
+            c.axis.map(|x| (x * 1e4).round() as i64),
             (c.radius * 1e5).round() as i64,
             c.point.map(|x| (x * 1e4).round() as i64),
         )
@@ -252,17 +262,111 @@ pub fn cylinders(tri: &TriMesh) -> Vec<Cylinder> {
     let mut out: Vec<Cylinder> = vec![];
     for c in found {
         let same = |d: &Cylinder| {
-            d.axis == c.axis
+            // The same line, whatever height along it each piece was centred on.
+            let off = sub(d.point, c.point);
+            let across = cross(off, c.axis);
+            dot(d.axis, c.axis) > 0.99999
                 && (d.radius - c.radius).abs() < 1e-4
-                && (0..3)
-                    .filter(|&i| c.axis[i] == 0.)
-                    .all(|i| (d.point[i] - c.point[i]).abs() < 1e-4)
+                && dot(across, across) < 1e-8
         };
         if !out.iter().any(same) {
             out.push(c);
         }
     }
     out
+}
+
+/// Axes that are not part axes: one for each smooth curved patch whose normals all lie square to
+/// a single direction.
+fn angled_axes(tri: &TriMesh) -> Vec<[f64; 3]> {
+    use std::collections::HashMap;
+    let weld = |p: [f64; 3]| p.map(|x| (x * 1e5).round() as i64);
+    let normals: Vec<Option<[f64; 3]>> = tri
+        .tris
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| tri.points[i]);
+            let n = cross(sub(b, a), sub(c, a));
+            let len = dot(n, n).sqrt();
+            (len >= 1e-12).then(|| n.map(|x| x / len))
+        })
+        .collect();
+    // Join triangles across edges that bend gently, so flat end faces stay separate.
+    let mut parent: Vec<usize> = (0..tri.tris.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut edges = HashMap::new();
+    for (i, t) in tri.tris.iter().enumerate() {
+        let Some(n) = normals[i] else { continue };
+        for e in 0..3 {
+            let mut key = [weld(tri.points[t[e]]), weld(tri.points[t[(e + 1) % 3]])];
+            key.sort_unstable();
+            let j = *edges.entry(key).or_insert(i);
+            if j != i && normals[j].is_some_and(|m| dot(m, n) > 0.85) {
+                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                parent[a] = b;
+            }
+        }
+    }
+    let mut patches: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..tri.tris.len() {
+        if normals[i].is_some() {
+            patches.entry(root(&mut parent, i)).or_default().push(i);
+        }
+    }
+    let mut patches: Vec<_> = patches.into_values().filter(|p| p.len() >= 8).collect();
+    patches.sort_unstable();
+    let mut axes: Vec<[f64; 3]> = vec![];
+    for patch in patches {
+        let first = normals[patch[0]].unwrap();
+        // A flat patch has no axis of its own.
+        if patch.iter().all(|&i| dot(normals[i].unwrap(), first) > 0.9) {
+            continue;
+        }
+        // Fit, then refit without stray triangles. A cut wall's own triangles lean a few degrees,
+        // so this is looser than the per-triangle test below.
+        let area: Vec<f64> = patch
+            .iter()
+            .map(|&i| {
+                let [a, b, c] = tri.tris[i].map(|i| tri.points[i]);
+                let n = cross(sub(b, a), sub(c, a));
+                dot(n, n).sqrt() / 2.
+            })
+            .collect();
+        let total: f64 = area.iter().sum();
+        let mut axis = [0.; 3];
+        let mut square = 0.;
+        for pass in 0..3 {
+            let mut m = [[0.; 3]; 3];
+            square = 0.;
+            for (&i, &w) in patch.iter().zip(&area) {
+                let n = normals[i].unwrap();
+                if pass > 0 && dot(n, axis).abs() > 0.1 {
+                    continue;
+                }
+                square += w;
+                for r in 0..3 {
+                    for s in 0..3 {
+                        m[r][s] += n[r] * n[s] * w;
+                    }
+                }
+            }
+            axis = smallest_eigenvector(m);
+        }
+        if axis.iter().any(|x| x.abs() > 0.9999)
+            || square < total * 0.9
+            || axes.iter().any(|&a| dot(a, axis).abs() > 0.99999)
+        {
+            continue;
+        }
+        axes.push(axis);
+    }
+    axes
 }
 
 /// Smallest-magnitude eigenvector of a symmetric 3x3 matrix, by two-sided
@@ -281,7 +385,7 @@ fn smallest_eigenvector(mut m: [[f64; 3]; 3]) -> [f64; 3] {
         if mx < 1e-12 {
             break;
         }
-        let theta = 0.5 * (2. * m[p][q] / (m[p][p] - m[q][q])).atan();
+        let theta = 0.5 * (2. * m[p][q] / (m[q][q] - m[p][p])).atan();
         let (s, c) = theta.sin_cos();
         for k in 0..3 {
             let (a, b) = (m[k][p], m[k][q]);
@@ -308,7 +412,8 @@ fn smallest_eigenvector(mut m: [[f64; 3]; 3]) -> [f64; 3] {
     if len > 1e-9 {
         axis = axis.map(|x| x / len);
     }
-    // Sign-normalise for stable comparison.
+    // Sign-normalise for stable comparison, without rounding noise deciding the sign.
+    axis = axis.map(|x| if x.abs() < 1e-9 { 0. } else { x });
     if axis[0] < 0.
         || (axis[0] == 0. && axis[1] < 0.)
         || (axis[0] == 0. && axis[1] == 0. && axis[2] < 0.)
@@ -350,6 +455,21 @@ mod tests {
         cap(0.);
         cap(h);
         tri
+    }
+    #[test]
+    fn finds_the_axis_of_a_tilted_bar() {
+        let (s, c) = 0.7f64.sin_cos();
+        let turn = |p: [f64; 3]| {
+            let q = [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]];
+            [c * q[0] + s * q[2], q[1], -s * q[0] + c * q[2]]
+        };
+        let mut tri = round_bar();
+        for p in &mut tri.points {
+            *p = turn(*p);
+        }
+        let (axis, _) = cylinder_axis(&tri).expect("cylinder");
+        let along = dot(axis, turn([0., 0., 1.]));
+        assert!(along.abs() > 0.99999, "{axis:?}");
     }
     #[test]
     fn finds_the_axis_of_a_round_bar() {
